@@ -1,10 +1,11 @@
 import { Ionicons } from "@expo/vector-icons";
-import React, { useEffect, useState } from "react";
+import React from "react";
 import { StyleProp, StyleSheet, ViewStyle } from "react-native";
 
 import * as database from "@/api/database";
 import type { TmdbMovie } from "@/api/tmdb";
 import AnimatedPressable from "@/components/AnimatedPressable";
+import { useIsBookmarked } from "@/hooks/useBookmarks";
 import Theme from "@/theme";
 
 type Props = {
@@ -18,19 +19,8 @@ type Props = {
 const MIN_TOUCH_TARGET = 44;
 
 const BookmarkButton: React.FC<Props> = ({ movie, size = 20, style, testID }) => {
-  const [bookmarked, setBookmarked] = useState(false);
-
-  useEffect(() => {
-    let isActive = true;
-
-    database.hasBookmark(movie).then((hasBookmark) => {
-      if (isActive) setBookmarked(hasBookmark);
-    });
-
-    return () => {
-      isActive = false;
-    };
-  }, [movie]);
+  // Live bookmark state: toggling on any screen updates every button.
+  const bookmarked = useIsBookmarked(movie.id);
 
   const toggleBookmark = async () => {
     if (bookmarked) {
@@ -38,8 +28,6 @@ const BookmarkButton: React.FC<Props> = ({ movie, size = 20, style, testID }) =>
     } else {
       await database.addBookmark(movie);
     }
-
-    setBookmarked(!bookmarked);
   };
 
   const padding = Math.max(0, (MIN_TOUCH_TARGET - size) / 2);

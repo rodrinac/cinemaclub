@@ -44,6 +44,31 @@ const initDB = async () => {
   getStorage();
 };
 
+type BookmarkListener = (ids: number[]) => void;
+
+const bookmarkListeners = new Set<BookmarkListener>();
+
+/**
+ * Notifies every mounted bookmark consumer with the current IDs, most
+ * recently saved first. Listeners are called synchronously so a toggle and
+ * the UI update happen in the same tick.
+ */
+const emitBookmarks = () => {
+  const ids = readJsonArray<number>(BOOKMARKS_KEY).reverse();
+  bookmarkListeners.forEach((listener) => listener(ids));
+};
+
+/**
+ * Subscribes to bookmark changes made anywhere in the app. Returns an
+ * unsubscribe function; bookmark state is read once by the caller.
+ */
+const subscribeToBookmarks = (listener: BookmarkListener): (() => void) => {
+  bookmarkListeners.add(listener);
+  return () => {
+    bookmarkListeners.delete(listener);
+  };
+};
+
 const hasBookmark = async (movie: Pick<TmdbMovie, "id">): Promise<boolean> => {
   const bookmarks = readJsonArray<number>(BOOKMARKS_KEY);
   return bookmarks.includes(movie.id);
@@ -59,6 +84,7 @@ const addBookmark = async (movie: TmdbMovie) => {
 
   if (!bookmarks.includes(movie.id)) {
     writeJsonArray(BOOKMARKS_KEY, [...bookmarks, movie.id]);
+    emitBookmarks();
   }
 };
 
@@ -68,6 +94,7 @@ const removeBookmark = async (movie: TmdbMovie) => {
     BOOKMARKS_KEY,
     bookmarks.filter((id) => id !== movie.id),
   );
+  emitBookmarks();
 };
 
 const hasGenreFilter = async (genre: TmdbGenre): Promise<boolean> => {
@@ -111,5 +138,6 @@ export {
   initDB,
   removeBookmark,
   setGenreFilterMode,
+  subscribeToBookmarks,
   toggleGenreFilter,
 };

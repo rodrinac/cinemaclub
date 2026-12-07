@@ -491,6 +491,44 @@ test.describe("Web App Smoke Tests (stub)", () => {
     ).toBeVisible();
   });
 
+  test("updates the Saved tab immediately when a movie is unbookmarked there", async ({ page }) => {
+    await page.goto("/");
+    await page.getByRole("button", { name: "Save Spider-Verse Echo" }).click();
+    await page.getByRole("button", { name: "Save Neon Orbit" }).click();
+    await page.getByTestId("footer-saved").click();
+
+    const savedList = page.getByTestId("saved-movie-list");
+    await expect(page.getByTestId("saved-count")).toHaveText("2 movies saved");
+    await expect(savedList.getByRole("button", { name: "Spider-Verse Echo", exact: true })).toBeVisible();
+
+    await savedList
+      .getByRole("button", { name: "Remove Spider-Verse Echo from saved" })
+      .click();
+
+    await expect(page.getByTestId("saved-count")).toHaveText("1 movie saved");
+    await expect(
+      savedList.getByRole("button", { name: "Spider-Verse Echo", exact: true }),
+    ).toHaveCount(0);
+    await expect(savedList.getByRole("button", { name: "Neon Orbit", exact: true })).toBeVisible();
+  });
+
+  test("keeps a movie's bookmark in sync between detail and discover", async ({ page }) => {
+    await page.goto("/");
+    await expect(page.getByRole("button", { name: "Save Spider-Verse Echo" })).toBeVisible();
+
+    await page.getByRole("button", { name: "Spider-Verse Echo", exact: true }).click();
+    await page.getByTestId("movie-detail-bookmark-button").click();
+    await expect(
+      page.getByTestId("movie-detail-bookmark-button"),
+    ).toHaveAttribute("aria-label", "Remove Spider-Verse Echo from saved");
+
+    await page.getByTestId("movie-detail-back-button").click();
+    await expect(page).toHaveURL(/\/$/);
+    await expect(
+      page.getByRole("button", { name: "Remove Spider-Verse Echo from saved" }),
+    ).toBeVisible();
+  });
+
   test("keeps loaded saved movies visible when one bookmark fails", async ({ page }) => {
     const failingMoviePath = "/api/movies/2002";
     await page.route(`**://*${failingMoviePath}**`, async (route) => {
