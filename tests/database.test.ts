@@ -8,6 +8,7 @@ import {
   initDB,
   removeBookmark,
   setGenreFilterMode,
+  subscribeToBookmarks,
   toggleGenreFilter,
 } from "../src/api/database";
 import { resetMockMMKV } from "./mocks/react-native-mmkv";
@@ -42,6 +43,32 @@ describe("Database API (MMKV-backed)", () => {
 
       await removeBookmark(movie);
       expect(await hasBookmark(movie)).toBe(false);
+    });
+
+    it("should notify subscribers in most-recent-first order on every change", async () => {
+      const snapshots: number[][] = [];
+      const unsubscribe = subscribeToBookmarks((ids) => snapshots.push(ids));
+
+      await addBookmark({ id: 1, title: "First" } as any);
+      await addBookmark({ id: 2, title: "Second" } as any);
+      await removeBookmark({ id: 1, title: "First" } as any);
+
+      expect(snapshots).toEqual([[1], [2, 1], [2]]);
+
+      unsubscribe();
+      await addBookmark({ id: 3, title: "Third" } as any);
+      expect(snapshots).toHaveLength(3);
+    });
+
+    it("should not notify subscribers when re-adding an existing bookmark", async () => {
+      const snapshots: number[][] = [];
+      const unsubscribe = subscribeToBookmarks((ids) => snapshots.push(ids));
+
+      await addBookmark({ id: 7, title: "Existing" } as any);
+      await addBookmark({ id: 7, title: "Existing" } as any);
+
+      expect(snapshots).toEqual([[7]]);
+      unsubscribe();
     });
   });
 

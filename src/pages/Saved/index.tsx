@@ -1,16 +1,16 @@
 import { Ionicons } from "@expo/vector-icons";
-import { useFocusEffect, useNavigation } from "@react-navigation/native";
-import { useQuery } from "@tanstack/react-query";
-import React, { useCallback, useState } from "react";
+import { useNavigation } from "@react-navigation/native";
+import { keepPreviousData, useQuery } from "@tanstack/react-query";
+import React from "react";
 import { ActivityIndicator, FlatList, StyleSheet, Text, View } from "react-native";
 
-import { getBookmarks } from "@/api/database";
 import type { TmdbMovie } from "@/api/tmdb";
 import { getMovieDetails } from "@/api/tmdb/movieDetailsCache";
 import AnimatedPressable from "@/components/AnimatedPressable";
 import AppShell from "@/components/AppShell";
 import PageHeader from "@/components/PageHeader";
 import VerticalMovieCard from "@/components/VerticalMovieCard";
+import { useBookmarkIds } from "@/hooks/useBookmarks";
 import Theme from "@/theme";
 import { getPosterColumns, useResponsiveLayout } from "@/theme/layout";
 import { blurActiveElementBeforeNavigate } from "@/utils/focus";
@@ -20,14 +20,9 @@ const Saved = () => {
   const navigation = useNavigation();
   const { contentWidth, isCompact } = useResponsiveLayout();
   const columns = getPosterColumns(contentWidth);
-  const [savedIds, setSavedIds] = useState<number[]>();
-
-  // Bookmarks change on other screens, so re-read them whenever Saved is shown.
-  useFocusEffect(
-    useCallback(() => {
-      getBookmarks().then(setSavedIds);
-    }, []),
-  );
+  // Live bookmark IDs: removing one here (or on any other screen) updates the
+  // list and the header count immediately.
+  const savedIds = useBookmarkIds();
 
   const {
     data: savedMovies,
@@ -38,6 +33,9 @@ const Saved = () => {
     queryKey: ["saved-movies", savedIds],
     queryFn: () => settleInOrder((savedIds ?? []).map((movieId) => getMovieDetails(movieId))),
     enabled: (savedIds?.length ?? 0) > 0,
+    // Keep the current cards visible while a bookmark change reloads, so
+    // removing one card does not flash the whole list.
+    placeholderData: keepPreviousData,
   });
 
   // Count the bookmark ids, not the loaded cards, so the total is visible
