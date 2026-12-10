@@ -11,6 +11,16 @@ pub const DEFAULT_CACHE_MAX_ENTRIES: usize = 100;
 pub const DEFAULT_SHARE_LANGUAGE: &str = "en-US";
 pub const RATE_LIMITER_PERIOD_SECONDS: u64 = 10;
 pub const PITCH_RATE_LIMITER_PERIOD_SECONDS: u64 = 60;
+pub const API_CONTENT_SECURITY_POLICY: &str = "default-src 'none'; frame-ancestors 'none'";
+pub const SECURITY_HEADERS: &[(&str, &str)] = &[
+    (
+        "Strict-Transport-Security",
+        "max-age=31536000; includeSubDomains",
+    ),
+    ("X-Content-Type-Options", "nosniff"),
+    ("Referrer-Policy", "no-referrer"),
+    ("X-Frame-Options", "DENY"),
+];
 
 const TMDB_BASE_URL: &str = "https://api.themoviedb.org/3/";
 const TMDB_API_PATH_PREFIX: &str = "/3/";
@@ -98,20 +108,48 @@ pub struct Reply {
     pub body: String,
 }
 
+fn build_reply_headers(
+    protected: &[(&'static str, &'static str)],
+    extra_headers: Vec<(&'static str, String)>,
+) -> Vec<(&'static str, String)> {
+    let is_protected = |name: &str| {
+        protected.iter().any(|(k, _)| k.eq_ignore_ascii_case(name))
+            || SECURITY_HEADERS
+                .iter()
+                .any(|(k, _)| k.eq_ignore_ascii_case(name))
+    };
+
+    let mut headers =
+        Vec::with_capacity(protected.len() + SECURITY_HEADERS.len() + extra_headers.len());
+    for &(name, value) in protected {
+        headers.push((name, value.to_string()));
+    }
+    for &(name, value) in SECURITY_HEADERS {
+        if !protected.iter().any(|(k, _)| k.eq_ignore_ascii_case(name)) {
+            headers.push((name, value.to_string()));
+        }
+    }
+    for (name, value) in extra_headers {
+        if !is_protected(name) {
+            headers.push((name, value));
+        }
+    }
+    headers
+}
+
 impl Reply {
     pub fn json<T: Serialize>(
         status: u16,
         payload: &T,
         extra_headers: Vec<(&'static str, String)>,
     ) -> Self {
-        let mut headers = vec![
-            (
-                "Content-Type",
-                "application/json; charset=utf-8".to_string(),
-            ),
-            ("X-Content-Type-Options", "nosniff".to_string()),
-        ];
-        headers.extend(extra_headers);
+        let headers = build_reply_headers(
+            &[
+                ("Content-Type", "application/json; charset=utf-8"),
+                ("Content-Security-Policy", API_CONTENT_SECURITY_POLICY),
+            ],
+            extra_headers,
+        );
         Self {
             status,
             headers,
@@ -120,14 +158,13 @@ impl Reply {
     }
 
     pub fn raw_json(status: u16, body: String, extra_headers: Vec<(&'static str, String)>) -> Self {
-        let mut headers = vec![
-            (
-                "Content-Type",
-                "application/json; charset=utf-8".to_string(),
-            ),
-            ("X-Content-Type-Options", "nosniff".to_string()),
-        ];
-        headers.extend(extra_headers);
+        let headers = build_reply_headers(
+            &[
+                ("Content-Type", "application/json; charset=utf-8"),
+                ("Content-Security-Policy", API_CONTENT_SECURITY_POLICY),
+            ],
+            extra_headers,
+        );
         Self {
             status,
             headers,
@@ -135,11 +172,24 @@ impl Reply {
         }
     }
 
-    pub fn empty(status: u16, headers: Vec<(&'static str, String)>) -> Self {
+    pub fn empty(status: u16, extra_headers: Vec<(&'static str, String)>) -> Self {
+        let headers = build_reply_headers(
+            &[("Content-Security-Policy", API_CONTENT_SECURITY_POLICY)],
+            extra_headers,
+        );
         Self {
             status,
             headers,
             body: String::new(),
+        }
+    }
+
+    pub fn html(status: u16, body: String, extra_headers: Vec<(&'static str, String)>) -> Self {
+        let headers = build_reply_headers(crate::share::SHARE_PAGE_HEADERS, extra_headers);
+        Self {
+            status,
+            headers,
+            body,
         }
     }
 
@@ -864,5 +914,133 @@ mod tests {
         assert!(parse_cors_allow_origin(Some("*")).is_err());
         assert!(parse_cors_allow_origin(Some("https://a.example,https://b.example")).is_err());
         assert!(parse_cors_allow_origin(Some("   ")).is_err());
+    }
+
+    fn header_values<'a>(reply: &'a Reply, name: &str) -> Vec<&'a str> {
+        reply
+            .headers
+            .iter()
+            .filter(|(k, _)| k.eq_ignore_ascii_case(name))
+            .map(|(_, v)| v.as_str())
+            .collect()
+    }
+
+    fn assert_single_header(reply: &Reply, name: &str, expected: &str) {
+        let values = header_values(reply, name);
+        assert_eq!(
+            values,
+            vec![expected],
+            "expected single header {name}: {expected} on status {}, got {values:?}",
+            reply.status
+        );
+    }
+
+    fn assert_security_headers(reply: &Reply, expected_csp: &str) {
+        assert_single_header(
+            reply,
+            "Strict-Transport-Security",
+            "max-age=31536000; includeSubDomains",
+        );
+        assert_single_header(reply, "X-Content-Type-Options", "nosniff");
+        assert_single_header(reply, "Referrer-Policy", "no-referrer");
+        assert_single_header(reply, "X-Frame-Options", "DENY");
+        assert_single_header(reply, "Content-Security-Policy", expected_csp);
+    }
+
+    #[test]
+    fn json_preflight_error_health_and_share_replies_carry_security_headers() {
+        let cors = build_cors_headers(Some("https://cinemaclub.expo.app"), false);
+
+        let mut ok_headers = cors.clone();
+        ok_headers.push(("Cache-Control", SUCCESS_CACHE_CONTROL.to_string()));
+        let json_ok = Reply::json(200, &serde_json::json!({ "results": [] }), ok_headers);
+        assert_security_headers(&json_ok, API_CONTENT_SECURITY_POLICY);
+        assert_single_header(&json_ok, "Content-Type", "application/json; charset=utf-8");
+        assert_single_header(&json_ok, "Cache-Control", SUCCESS_CACHE_CONTROL);
+        assert_single_header(
+            &json_ok,
+            "Access-Control-Allow-Origin",
+            "https://cinemaclub.expo.app",
+        );
+
+        let raw_ok = Reply::raw_json(200, "{\"page\":1}".to_string(), cors.clone());
+        assert_security_headers(&raw_ok, API_CONTENT_SECURITY_POLICY);
+        assert_single_header(&raw_ok, "Content-Type", "application/json; charset=utf-8");
+
+        let preflight_headers = build_cors_headers(Some("https://cinemaclub.expo.app"), true);
+        let preflight = Reply::empty(204, preflight_headers);
+        assert_eq!(preflight.status, 204);
+        assert_eq!(preflight.body, "");
+        assert_security_headers(&preflight, API_CONTENT_SECURITY_POLICY);
+        assert!(header_values(&preflight, "Content-Type").is_empty());
+        assert_single_header(
+            &preflight,
+            "Access-Control-Allow-Origin",
+            "https://cinemaclub.expo.app",
+        );
+        assert_single_header(&preflight, "Access-Control-Allow-Methods", "GET, OPTIONS");
+        assert_single_header(&preflight, "Access-Control-Allow-Headers", "Content-Type");
+
+        for err_reply in [
+            Reply::error(400, "Invalid query.", cors.clone()),
+            Reply::error(404, "Route not found.", Vec::new()),
+            Reply::error(405, "Only GET requests are supported.", cors.clone()),
+            Reply::error(502, "Unable to reach the movie service.", cors.clone()),
+            Reply::error(503, "Share pages are unavailable.", Vec::new()),
+            Reply::rate_limited(10, cors.clone()),
+        ] {
+            assert_security_headers(&err_reply, API_CONTENT_SECURITY_POLICY);
+            assert_single_header(
+                &err_reply,
+                "Content-Type",
+                "application/json; charset=utf-8",
+            );
+        }
+
+        let health = Reply::health(cors);
+        assert_eq!(health.status, 200);
+        assert_security_headers(&health, API_CONTENT_SECURITY_POLICY);
+        assert_single_header(&health, "Content-Type", "application/json; charset=utf-8");
+
+        let share_ok = Reply::html(
+            200,
+            "<!doctype html>".to_string(),
+            vec![("Cache-Control", SUCCESS_CACHE_CONTROL.to_string())],
+        );
+        assert_security_headers(&share_ok, crate::share::SHARE_PAGE_CSP);
+        assert_single_header(&share_ok, "Content-Type", "text/html; charset=utf-8");
+        assert_single_header(&share_ok, "Cache-Control", SUCCESS_CACHE_CONTROL);
+
+        let share_404 = Reply::html(404, "<!doctype html>".to_string(), Vec::new());
+        assert_security_headers(&share_404, crate::share::SHARE_PAGE_CSP);
+        assert!(header_values(&share_404, "Cache-Control").is_empty());
+    }
+
+    #[test]
+    fn extra_headers_cannot_override_or_drop_security_headers() {
+        let hostile_extra = vec![
+            ("x-frame-options", "ALLOWALL".to_string()),
+            ("Content-Security-Policy", "default-src *".to_string()),
+            ("strict-transport-security", "max-age=0".to_string()),
+            ("X-Content-Type-Options", "none".to_string()),
+            ("referrer-policy", "unsafe-url".to_string()),
+            (
+                "Access-Control-Allow-Origin",
+                "https://cinemaclub.expo.app".to_string(),
+            ),
+        ];
+
+        let json_reply = Reply::json(
+            200,
+            &serde_json::json!({ "ok": true }),
+            hostile_extra.clone(),
+        );
+        assert_security_headers(&json_reply, API_CONTENT_SECURITY_POLICY);
+
+        let empty_reply = Reply::empty(204, hostile_extra.clone());
+        assert_security_headers(&empty_reply, API_CONTENT_SECURITY_POLICY);
+
+        let html_reply = Reply::html(200, "<!doctype html>".to_string(), hostile_extra);
+        assert_security_headers(&html_reply, crate::share::SHARE_PAGE_CSP);
     }
 }

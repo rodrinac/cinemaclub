@@ -1,19 +1,24 @@
 use serde_json::Value;
 use url::Url;
 
+use crate::proxy::SECURITY_HEADERS;
+
 const SITE_NAME: &str = "Cinema Club";
 const DESCRIPTION_MAX_LENGTH: usize = 200;
 const TMDB_IMAGE_BASE_URL: &str = "https://image.tmdb.org/t/p/";
 const DEFAULT_DESCRIPTION: &str =
     "Discover now playing, top rated, and upcoming movies with Cinema Club.";
 
+pub const SHARE_PAGE_CSP: &str =
+    "default-src 'none'; img-src https:; base-uri 'none'; form-action 'none'; frame-ancestors 'none'";
+
 pub const SHARE_PAGE_HEADERS: &[(&str, &str)] = &[
     ("Content-Type", "text/html; charset=utf-8"),
-    (
-        "Content-Security-Policy",
-        "default-src 'none'; img-src https:",
-    ),
-    ("X-Content-Type-Options", "nosniff"),
+    ("Content-Security-Policy", SHARE_PAGE_CSP),
+    SECURITY_HEADERS[0],
+    SECURITY_HEADERS[1],
+    SECURITY_HEADERS[2],
+    SECURITY_HEADERS[3],
 ];
 
 fn escape_html(value: &str) -> String {
@@ -295,5 +300,32 @@ mod tests {
             None
         );
         assert!(resolve_share_app_origin(Some("https://cinemaclub.expo.app/app"), None).is_err());
+    }
+
+    #[test]
+    fn share_page_headers_include_hardened_csp_and_baseline_security_headers() {
+        assert_eq!(
+            SHARE_PAGE_CSP,
+            "default-src 'none'; img-src https:; base-uri 'none'; form-action 'none'; frame-ancestors 'none'"
+        );
+        for expected in [
+            "default-src 'none'",
+            "img-src https:",
+            "base-uri 'none'",
+            "form-action 'none'",
+            "frame-ancestors 'none'",
+        ] {
+            assert!(
+                SHARE_PAGE_CSP.contains(expected),
+                "missing directive {expected} in SHARE_PAGE_CSP"
+            );
+        }
+        assert!(SHARE_PAGE_HEADERS.contains(&("Content-Security-Policy", SHARE_PAGE_CSP)));
+        for &(name, value) in SECURITY_HEADERS {
+            assert!(
+                SHARE_PAGE_HEADERS.contains(&(name, value)),
+                "SHARE_PAGE_HEADERS missing ({name}, {value})"
+            );
+        }
     }
 }

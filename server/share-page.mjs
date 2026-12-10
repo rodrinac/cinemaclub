@@ -33,10 +33,20 @@ const toOgLocale = (language) => language.replace("-", "_");
 
 const LOOPBACK_HOSTNAMES = new Set(["localhost", "127.0.0.1", "[::1]"]);
 
+export const SECURITY_HEADERS = Object.freeze({
+  "Strict-Transport-Security": "max-age=31536000; includeSubDomains",
+  "X-Content-Type-Options": "nosniff",
+  "Referrer-Policy": "no-referrer",
+  "X-Frame-Options": "DENY",
+});
+
+export const SHARE_PAGE_CSP =
+  "default-src 'none'; img-src https:; base-uri 'none'; form-action 'none'; frame-ancestors 'none'";
+
 export const SHARE_PAGE_HEADERS = Object.freeze({
   "Content-Type": "text/html; charset=utf-8",
-  "Content-Security-Policy": "default-src 'none'; img-src https:",
-  "X-Content-Type-Options": "nosniff",
+  "Content-Security-Policy": SHARE_PAGE_CSP,
+  ...SECURITY_HEADERS,
 });
 
 export const parseShareAppOrigin = (value) => {

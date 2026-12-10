@@ -1,6 +1,13 @@
 import { createServer } from "node:http";
 import { resolveShareAppOrigin } from "./share-page.mjs";
-import { createResponseCache, createTmdbProxy, parseCorsAllowOrigin, parseRateLimitConfig } from "./tmdb-proxy-core.mjs";
+import {
+  API_CONTENT_SECURITY_POLICY,
+  SECURITY_HEADERS,
+  createResponseCache,
+  createTmdbProxy,
+  parseCorsAllowOrigin,
+  parseRateLimitConfig,
+} from "./tmdb-proxy-core.mjs";
 
 const port = Number.parseInt(process.env.PORT || "3001", 10);
 const token = process.env.TMDB_API_TOKEN?.trim();
@@ -44,6 +51,8 @@ createServer(async (request, response) => {
   if (!request.url || !request.url.startsWith("/")) {
     response.writeHead(400, {
       "Content-Type": "application/json; charset=utf-8",
+      "Content-Security-Policy": API_CONTENT_SECURITY_POLICY,
+      ...SECURITY_HEADERS,
     });
     response.end(JSON.stringify({ error: "Invalid request URL." }));
     return;
@@ -55,6 +64,8 @@ createServer(async (request, response) => {
   } catch {
     response.writeHead(400, {
       "Content-Type": "application/json; charset=utf-8",
+      "Content-Security-Policy": API_CONTENT_SECURITY_POLICY,
+      ...SECURITY_HEADERS,
     });
     response.end(JSON.stringify({ error: "Invalid request URL." }));
     return;
