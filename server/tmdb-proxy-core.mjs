@@ -1,4 +1,12 @@
-import { SHARE_PAGE_HEADERS, buildFallbackSharePage, buildMovieSharePage } from "./share-page.mjs";
+import {
+  SECURITY_HEADERS,
+  SHARE_PAGE_HEADERS,
+  buildFallbackSharePage,
+  buildMovieSharePage,
+} from "./share-page.mjs";
+
+export { SECURITY_HEADERS };
+export const API_CONTENT_SECURITY_POLICY = "default-src 'none'; frame-ancestors 'none'";
 
 const TMDB_BASE_URL = new URL("https://api.themoviedb.org/3/");
 const TMDB_ORIGIN = TMDB_BASE_URL.origin;
@@ -224,14 +232,39 @@ const buildCorsHeaders = (corsAllowOrigin, includePreflightHeaders = false) => {
   };
 };
 
+const JSON_PROTECTED_HEADERS = Object.freeze({
+  "Content-Type": "application/json; charset=utf-8",
+  "Content-Security-Policy": API_CONTENT_SECURITY_POLICY,
+  ...SECURITY_HEADERS,
+});
+
+const EMPTY_PROTECTED_HEADERS = Object.freeze({
+  "Content-Security-Policy": API_CONTENT_SECURITY_POLICY,
+  ...SECURITY_HEADERS,
+});
+
+const mergeProtectedHeaders = (extraHeaders = {}, protectedHeaders = {}) => {
+  const protectedNames = new Set(
+    Object.keys(protectedHeaders).map((name) => name.toLowerCase()),
+  );
+  const filteredExtra = {};
+
+  for (const [key, value] of Object.entries(extraHeaders)) {
+    if (!protectedNames.has(key.toLowerCase())) {
+      filteredExtra[key] = value;
+    }
+  }
+
+  return {
+    ...protectedHeaders,
+    ...filteredExtra,
+  };
+};
+
 const jsonResponse = (statusCode, payload, headers = {}) => {
   return {
     statusCode,
-    headers: {
-      "Content-Type": "application/json; charset=utf-8",
-      "X-Content-Type-Options": "nosniff",
-      ...headers,
-    },
+    headers: mergeProtectedHeaders(headers, JSON_PROTECTED_HEADERS),
     body: JSON.stringify(payload),
   };
 };
@@ -239,7 +272,7 @@ const jsonResponse = (statusCode, payload, headers = {}) => {
 const emptyResponse = (statusCode, headers = {}) => {
   return {
     statusCode,
-    headers,
+    headers: mergeProtectedHeaders(headers, EMPTY_PROTECTED_HEADERS),
     body: "",
   };
 };
@@ -916,7 +949,7 @@ export const createTmdbProxy = ({
     const language = safeParams.get("lang") ?? DEFAULT_SHARE_LANGUAGE;
     const htmlResponse = (statusCode, body, headers = {}) => ({
       statusCode,
-      headers: { ...SHARE_PAGE_HEADERS, ...headers },
+      headers: mergeProtectedHeaders(headers, SHARE_PAGE_HEADERS),
       body,
     });
     const logShare = (level, fields) =>

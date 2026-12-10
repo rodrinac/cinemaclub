@@ -18,9 +18,10 @@ mod runtime {
     use crate::proxy::{
         self, Endpoint, Policy, Reply, ResponseCache, RouteMatch, DEFAULT_CACHE_MAX_ENTRIES,
         DEFAULT_CACHE_TTL_MS, DEFAULT_SHARE_LANGUAGE, PITCH_CACHE_TTL_MS,
-        PITCH_RATE_LIMITER_PERIOD_SECONDS, RATE_LIMITER_PERIOD_SECONDS, SUCCESS_CACHE_CONTROL,
+        PITCH_RATE_LIMITER_PERIOD_SECONDS, RATE_LIMITER_PERIOD_SECONDS, SECURITY_HEADERS,
+        SUCCESS_CACHE_CONTROL,
     };
-    use crate::share::{self, SHARE_PAGE_HEADERS};
+    use crate::share;
 
     #[derive(Clone)]
     struct CachedTmdb {
@@ -99,20 +100,14 @@ mod runtime {
         for (name, value) in reply.headers {
             response.headers_mut().set(name, &value)?;
         }
+        for &(name, value) in SECURITY_HEADERS {
+            response.headers_mut().set(name, value)?;
+        }
         Ok(response)
     }
 
     fn html_reply(status: u16, body: String, extra_headers: Vec<(&'static str, String)>) -> Reply {
-        let mut headers: Vec<(&'static str, String)> = SHARE_PAGE_HEADERS
-            .iter()
-            .map(|(k, v)| (*k, (*v).to_string()))
-            .collect();
-        headers.extend(extra_headers);
-        Reply {
-            status,
-            headers,
-            body,
-        }
+        Reply::html(status, body, extra_headers)
     }
 
     async fn fetch_tmdb(url: &Url, token: &str) -> std::result::Result<(u16, String), String> {
