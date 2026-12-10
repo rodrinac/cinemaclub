@@ -614,6 +614,36 @@ test.describe("Web App Smoke Tests (stub)", () => {
     await expect(page.getByTestId("search-retry-button")).toHaveCount(0);
   });
 
+  test("remembers recent searches and lets the user rerun or clear them", async ({ page }) => {
+    await page.goto("/search");
+    await expect(page.getByTestId("search-recent-searches")).toHaveCount(0);
+
+    const searchInput = page.getByRole("textbox", { name: "Search movies" });
+    await searchInput.fill("spider");
+    await searchInput.press("Enter");
+    await expect(page.locator('[data-testid^="movie-poster-"]').first()).toBeAttached();
+
+    await page.getByTestId("search-clear-button").click();
+    await expect(page.getByTestId("search-recent-searches")).toBeVisible();
+    await expect(page.getByTestId("search-recent-chip-0")).toContainText("spider");
+
+    // The list survives a reload, so it is really persisted.
+    await page.reload();
+    await expect(page.getByTestId("search-recent-chip-0")).toContainText("spider");
+
+    await page.getByTestId("search-recent-chip-0").click();
+    await expect(searchInput).toHaveValue("spider");
+    await expect(page.locator('[data-testid^="movie-poster-"]').first()).toBeAttached();
+    await expect(page.getByTestId("search-recent-searches")).toHaveCount(0);
+
+    await page.getByTestId("search-clear-button").click();
+    await page.getByTestId("search-recent-clear").click();
+    await expect(page.getByTestId("search-recent-searches")).toHaveCount(0);
+
+    await page.reload();
+    await expect(page.getByTestId("search-recent-searches")).toHaveCount(0);
+  });
+
   test("lets the user retry a failed search", async ({ page }) => {
     await page.goto("/search");
     await expect(page.getByTestId("search-empty-state")).toContainText("Find a movie");

@@ -1,8 +1,11 @@
 import {
   addBookmark,
+  addRecentSearch,
+  clearRecentSearches,
   getBookmarks,
   getGenreFilterMode,
   getGenreFilters,
+  getRecentSearches,
   hasBookmark,
   hasGenreFilter,
   initDB,
@@ -110,6 +113,56 @@ describe("Database API (MMKV-backed)", () => {
       await initDB();
       expect(await getGenreFilterMode()).toBe("EXCLUDING");
       expect(await getGenreFilters()).toEqual([]);
+    });
+  });
+
+  describe("Recent searches", () => {
+    it("should list searches most recent first", async () => {
+      await addRecentSearch("Dune");
+      await addRecentSearch("Arrival");
+      await addRecentSearch("Heat");
+
+      expect(await getRecentSearches()).toEqual(["Heat", "Arrival", "Dune"]);
+    });
+
+    it("should trim, collapse whitespace, and ignore blank queries", async () => {
+      await addRecentSearch("  blade   runner  ");
+      await addRecentSearch("   ");
+
+      expect(await getRecentSearches()).toEqual(["blade runner"]);
+    });
+
+    it("should move a repeated search to the front instead of duplicating it", async () => {
+      await addRecentSearch("Alien");
+      await addRecentSearch("Aliens");
+      await addRecentSearch("alien");
+
+      expect(await getRecentSearches()).toEqual(["alien", "Aliens"]);
+    });
+
+    it("should keep only the eight most recent searches", async () => {
+      for (let index = 1; index <= 10; index += 1) {
+        await addRecentSearch(`Movie ${index}`);
+      }
+
+      const searches = await getRecentSearches();
+      expect(searches).toHaveLength(8);
+      expect(searches[0]).toBe("Movie 10");
+      expect(searches[7]).toBe("Movie 3");
+    });
+
+    it("should clear every recent search", async () => {
+      await addRecentSearch("Dune");
+      await clearRecentSearches();
+
+      expect(await getRecentSearches()).toEqual([]);
+    });
+
+    it("should keep searches after the storage handle is reset", async () => {
+      await addRecentSearch("Dune");
+      await initDB();
+
+      expect(await getRecentSearches()).toEqual(["Dune"]);
     });
   });
 });
