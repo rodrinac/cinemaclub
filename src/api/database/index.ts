@@ -6,6 +6,13 @@ export type GenreFilterMode = "INCLUDING" | "EXCLUDING" | "UNDEFINED";
 const BOOKMARKS_KEY = "movie_bookmarks";
 const GENRE_FILTERS_KEY = "genre_filters";
 const GENRE_FILTER_MODE_KEY = "genre_filter_mode";
+const RECENT_SEARCHES_KEY = "recent_searches";
+
+/** How many distinct searches the Search screen remembers. */
+const MAX_RECENT_SEARCHES = 8;
+
+/** Collapses runs of whitespace so the same search is never stored twice. */
+const normalizeSearchQuery = (query: string): string => query.trim().replace(/\s+/g, " ");
 
 let storage: ReturnType<typeof createMMKV> | null = null;
 
@@ -128,11 +135,45 @@ const setGenreFilterMode = async (mode: GenreFilterMode) => {
   getStorage().set(GENRE_FILTER_MODE_KEY, mode);
 };
 
+/** Recent search terms, most recent first. */
+const getRecentSearches = async (): Promise<string[]> => {
+  return readJsonArray<string>(RECENT_SEARCHES_KEY).filter(
+    (query): query is string => typeof query === "string",
+  );
+};
+
+/**
+ * Records a submitted search and returns the updated list, most recent first.
+ * Blank queries are ignored, a repeat moves the term to the front instead of
+ * duplicating it (case-insensitively), and the list is capped.
+ */
+const addRecentSearch = async (query: string): Promise<string[]> => {
+  const normalized = normalizeSearchQuery(query);
+
+  if (!normalized) {
+    return getRecentSearches();
+  }
+
+  const previous = await getRecentSearches();
+  const deduped = previous.filter((entry) => entry.toLowerCase() !== normalized.toLowerCase());
+  const next = [normalized, ...deduped].slice(0, MAX_RECENT_SEARCHES);
+
+  writeJsonArray(RECENT_SEARCHES_KEY, next);
+  return next;
+};
+
+const clearRecentSearches = async () => {
+  getStorage().remove(RECENT_SEARCHES_KEY);
+};
+
 export {
   addBookmark,
+  addRecentSearch,
+  clearRecentSearches,
   getBookmarks,
   getGenreFilterMode,
   getGenreFilters,
+  getRecentSearches,
   hasBookmark,
   hasGenreFilter,
   initDB,

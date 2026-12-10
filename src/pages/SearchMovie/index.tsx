@@ -47,6 +47,7 @@ const SearchMovie = () => {
 
   const [filter, setFilter] = useState<database.GenreFilterMode>("INCLUDING");
   const [genreFilters, setGenreFilters] = useState<number[]>();
+  const [recentSearches, setRecentSearches] = useState<string[]>([]);
   const [inputText, setInputText] = useState("");
   const [searchQuery, setSearchQuery] = useState("");
 
@@ -109,15 +110,23 @@ const SearchMovie = () => {
               body: "Try a shorter or different title.",
             };
 
-  const handleSubmitEditing = (event: TextInputSubmitEditingEvent) => {
-    const query = event.nativeEvent.text;
+  // Runs a search and remembers it. Shared by the keyboard submit and the
+  // recent-search chips, so the field always shows the term being searched.
+  const runSearch = useCallback((rawQuery: string) => {
+    const query = rawQuery.trim();
 
-    if (query.trim().length < 1) {
+    if (query.length < 1) {
       return;
     }
 
     hasUserScrollIntentRef.current = false;
+    setInputText(query);
     setSearchQuery(query);
+    database.addRecentSearch(query).then(setRecentSearches);
+  }, []);
+
+  const handleSubmitEditing = (event: TextInputSubmitEditingEvent) => {
+    runSearch(event.nativeEvent.text);
   };
 
   const handleClear = () => {
@@ -125,6 +134,11 @@ const SearchMovie = () => {
     setInputText("");
     setSearchQuery("");
     inputRef.current?.focus();
+  };
+
+  const handleClearRecentSearches = () => {
+    setRecentSearches([]);
+    database.clearRecentSearches();
   };
 
   const handleEndReached = useCallback(() => {
@@ -163,6 +177,22 @@ const SearchMovie = () => {
       }
 
       fetchFilters();
+
+      return () => {
+        isActive = false;
+      };
+    }, []),
+  );
+
+  // The list changes while the screen is away (a search elsewhere, or a clear),
+  // so re-read it every time Search is shown.
+  useFocusEffect(
+    useCallback(() => {
+      let isActive = true;
+
+      database.getRecentSearches().then((terms) => {
+        if (isActive) setRecentSearches(terms);
+      });
 
       return () => {
         isActive = false;
@@ -241,6 +271,39 @@ const SearchMovie = () => {
                 <Ionicons name="film-outline" size={40} color={Theme.colors.textMuted} />
                 <Text style={styles.emptyTitle}>{emptyState.title}</Text>
                 {emptyState.body && <Text style={styles.emptyBody}>{emptyState.body}</Text>}
+                {!searchQuery && recentSearches.length > 0 && (
+                  <View style={styles.recentSearches} testID="search-recent-searches">
+                    <View style={styles.recentHeader}>
+                      <Text style={styles.recentTitle}>Recent searches</Text>
+                      <AnimatedPressable
+                        onPress={handleClearRecentSearches}
+                        accessibilityRole="button"
+                        accessibilityLabel="Clear recent searches"
+                        contentStyle={styles.recentClear}
+                        testID="search-recent-clear"
+                      >
+                        <Text style={styles.recentClearText}>Clear</Text>
+                      </AnimatedPressable>
+                    </View>
+                    <View style={styles.recentChips}>
+                      {recentSearches.map((term, index) => (
+                        <AnimatedPressable
+                          key={term}
+                          onPress={() => runSearch(term)}
+                          accessibilityRole="button"
+                          accessibilityLabel={`Search ${term} again`}
+                          contentStyle={styles.recentChip}
+                          testID={`search-recent-chip-${index}`}
+                        >
+                          <Ionicons name="time-outline" size={14} color={Theme.colors.textMuted} />
+                          <Text style={styles.recentChipText} numberOfLines={1}>
+                            {term}
+                          </Text>
+                        </AnimatedPressable>
+                      ))}
+                    </View>
+                  </View>
+                )}
                 {emptyState.showFiltersAction && (
                   <AnimatedPressable
                     onPress={openFilters}
@@ -433,5 +496,57 @@ const styles = StyleSheet.create({
     color: Theme.colors.gold,
     fontFamily: Theme.fonts.semibold,
     fontSize: Theme.type.meta,
+  },
+  recentSearches: {
+    alignSelf: "stretch",
+    gap: 8,
+    marginTop: 12,
+  },
+  recentHeader: {
+    flexDirection: "row",
+    alignItems: "center",
+    justifyContent: "space-between",
+    gap: 8,
+  },
+  recentTitle: {
+    color: Theme.colors.textMuted,
+    fontFamily: Theme.fonts.semibold,
+    fontSize: Theme.type.label,
+    textTransform: "uppercase",
+    letterSpacing: 1,
+  },
+  recentClear: {
+    minHeight: 32,
+    justifyContent: "center",
+    paddingHorizontal: 8,
+  },
+  recentClearText: {
+    color: Theme.colors.accentLighter,
+    fontFamily: Theme.fonts.medium,
+    fontSize: Theme.type.caption,
+  },
+  recentChips: {
+    flexDirection: "row",
+    flexWrap: "wrap",
+    justifyContent: "center",
+    gap: 8,
+  },
+  recentChip: {
+    flexDirection: "row",
+    alignItems: "center",
+    gap: 6,
+    maxWidth: 220,
+    minHeight: 36,
+    paddingHorizontal: 12,
+    borderRadius: 18,
+    borderWidth: StyleSheet.hairlineWidth,
+    borderColor: Theme.colors.border,
+    backgroundColor: Theme.colors.surface,
+  },
+  recentChipText: {
+    flexShrink: 1,
+    color: Theme.colors.text,
+    fontFamily: Theme.fonts.body,
+    fontSize: Theme.type.caption,
   },
 });
