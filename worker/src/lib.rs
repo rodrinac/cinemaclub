@@ -2,6 +2,243 @@ pub mod pitch;
 pub mod proxy;
 pub mod share;
 
+#[cfg(any(target_arch = "wasm32", test))]
+mod pitch_route {
+    use std::collections::BTreeMap;
+
+    use serde_json::{json, Value};
+    use url::Url;
+
+    use crate::pitch::{self, AiPitchRequest, PitchApiBody, DEFAULT_PITCH_MODEL};
+    use crate::proxy::{
+        self, Endpoint, LimiterProbe, MissingBindingPolicy, RateLimitDecision, RateLimitSpec,
+        Reply, DEFAULT_SHARE_LANGUAGE, PITCH_RATE_LIMITER_BINDING,
+        PITCH_RATE_LIMITER_PERIOD_SECONDS, RATE_LIMITER_BINDING, RATE_LIMITER_PERIOD_SECONDS,
+        SUCCESS_CACHE_CONTROL,
+    };
+
+    pub(crate) trait PitchBackend {
+        fn has_ai(&self) -> bool;
+        fn now_ms(&self) -> f64;
+        fn tmdb_token(&self) -> Option<String>;
+        fn pitch_model(&self) -> Option<String>;
+        fn cache_get(&mut self, key: &str, now_ms: f64) -> Option<String>;
+        fn cache_set(&mut self, key: String, value: String, now_ms: f64);
+        async fn probe_rate_limiter(&mut self, binding: &str) -> LimiterProbe;
+        async fn fetch_tmdb(
+            &mut self,
+            url: &Url,
+            token: &str,
+        ) -> std::result::Result<(u16, String), String>;
+        async fn run_ai(
+            &mut self,
+            model: &str,
+            request: &AiPitchRequest,
+        ) -> std::result::Result<Value, String>;
+        fn log_info(&mut self, payload: Value);
+        fn log_error(&mut self, payload: Value);
+    }
+
+    pub(crate) async fn execute_pitch_request(
+        backend: &mut impl PitchBackend,
+        movie_id: u64,
+        canonical_path: &str,
+        safe_params: &BTreeMap<String, String>,
+        cors_headers: Vec<(&'static str, String)>,
+        req_id: &str,
+    ) -> Reply {
+        if !backend.has_ai() {
+            return Reply::error(503, "Movie pitches are unavailable.", cors_headers);
+        }
+
+        let cache_key = proxy::build_cache_key(canonical_path, safe_params);
+        let now = backend.now_ms();
+
+        if let Some(cached_body) = backend.cache_get(&cache_key, now) {
+            backend.log_info(json!({
+                "kind": "movie_pitch_request",
+                "requestId": req_id,
+                "route": "/api/movies/:id/pitch",
+                "status": 200,
+                "cache": "hit",
+            }));
+            let mut headers = cors_headers;
+            headers.push(("Cache-Control", SUCCESS_CACHE_CONTROL.to_string()));
+            return Reply::raw_json(200, cached_body, headers);
+        }
+
+        // Ordinary API rate limiting fails open when RATE_LIMITER is unbound,
+        // while PITCH_RATE_LIMITER below fails closed to protect Workers AI budget.
+        let api_limit_spec = RateLimitSpec {
+            binding: RATE_LIMITER_BINDING,
+            period_seconds: RATE_LIMITER_PERIOD_SECONDS,
+            missing_binding_policy: MissingBindingPolicy::FailOpen,
+            unavailable_message: "Movie pitches are unavailable.",
+            log_kind: "movie_pitch_error",
+            route: "/api/movies/:id/pitch",
+            request_id: req_id,
+        };
+        let api_probe = backend.probe_rate_limiter(RATE_LIMITER_BINDING).await;
+        match proxy::evaluate_rate_limit(api_probe, &api_limit_spec, &cors_headers) {
+            RateLimitDecision::Allow {
+                missing_binding_log,
+            } => {
+                if let Some(log) = missing_binding_log {
+                    backend.log_error(log);
+                }
+            }
+            RateLimitDecision::Reject { reply, error_log } => {
+                if let Some(log) = error_log {
+                    backend.log_error(log);
+                }
+                return reply;
+            }
+        }
+
+        let pitch_limit_spec = RateLimitSpec {
+            binding: PITCH_RATE_LIMITER_BINDING,
+            period_seconds: PITCH_RATE_LIMITER_PERIOD_SECONDS,
+            missing_binding_policy: MissingBindingPolicy::FailClosed,
+            unavailable_message: "Movie pitches are unavailable.",
+            log_kind: "movie_pitch_error",
+            route: "/api/movies/:id/pitch",
+            request_id: req_id,
+        };
+        let pitch_probe = backend.probe_rate_limiter(PITCH_RATE_LIMITER_BINDING).await;
+        match proxy::evaluate_rate_limit(pitch_probe, &pitch_limit_spec, &cors_headers) {
+            RateLimitDecision::Allow {
+                missing_binding_log,
+            } => {
+                if let Some(log) = missing_binding_log {
+                    backend.log_error(log);
+                }
+            }
+            RateLimitDecision::Reject { reply, error_log } => {
+                if let Some(log) = error_log {
+                    backend.log_error(log);
+                }
+                return reply;
+            }
+        }
+
+        let Some(token) = backend.tmdb_token() else {
+            return Reply::error(502, "Unable to reach the movie service.", cors_headers);
+        };
+
+        let upstream_params =
+            proxy::build_upstream_params(Endpoint::Pitch, safe_params, now as i64);
+        let Ok(upstream_url) =
+            proxy::build_tmdb_url(Endpoint::Pitch, Some(movie_id), &upstream_params)
+        else {
+            return Reply::error(502, "Unable to reach the movie service.", cors_headers);
+        };
+
+        let movie: Value = match backend.fetch_tmdb(&upstream_url, &token).await {
+            Ok((404, _)) => return Reply::error(404, "Movie not found.", cors_headers),
+            Ok((status, text)) if (200..300).contains(&status) => {
+                match serde_json::from_str(&text) {
+                    Ok(val) => val,
+                    Err(err) => {
+                        backend.log_error(json!({
+                            "kind": "movie_pitch_error",
+                            "requestId": req_id,
+                            "route": "/api/movies/:id/pitch",
+                            "reason": "upstream_failure",
+                            "message": err.to_string(),
+                        }));
+                        return Reply::error(
+                            502,
+                            "Unable to reach the movie service.",
+                            cors_headers,
+                        );
+                    }
+                }
+            }
+            Ok((status, _)) => {
+                backend.log_error(json!({
+                    "kind": "movie_pitch_error",
+                    "requestId": req_id,
+                    "route": "/api/movies/:id/pitch",
+                    "reason": "upstream_failure",
+                    "message": format!("TMDB responded with status {status}"),
+                }));
+                return Reply::error(502, "Unable to reach the movie service.", cors_headers);
+            }
+            Err(message) => {
+                backend.log_error(json!({
+                    "kind": "movie_pitch_error",
+                    "requestId": req_id,
+                    "route": "/api/movies/:id/pitch",
+                    "reason": "upstream_failure",
+                    "message": message,
+                }));
+                return Reply::error(502, "Unable to reach the movie service.", cors_headers);
+            }
+        };
+
+        let language = safe_params
+            .get("language")
+            .map(String::as_str)
+            .unwrap_or(DEFAULT_SHARE_LANGUAGE);
+        let model = backend
+            .pitch_model()
+            .map(|m| m.trim().to_string())
+            .filter(|m| !m.is_empty())
+            .unwrap_or_else(|| DEFAULT_PITCH_MODEL.to_string());
+
+        let ai_request = pitch::build_ai_request(&movie, language);
+        let started_at = backend.now_ms();
+        let envelope: Value = match backend.run_ai(&model, &ai_request).await {
+            Ok(val) => val,
+            Err(err) => {
+                backend.log_error(json!({
+                    "kind": "movie_pitch_error",
+                    "requestId": req_id,
+                    "route": "/api/movies/:id/pitch",
+                    "reason": "generation_failure",
+                    "message": err,
+                }));
+                return Reply::error(502, "Unable to generate a pitch right now.", cors_headers);
+            }
+        };
+
+        let generated = match pitch::parse_workers_ai_envelope(&envelope) {
+            Ok(res) => res,
+            Err(message) => {
+                backend.log_error(json!({
+                    "kind": "movie_pitch_error",
+                    "requestId": req_id,
+                    "route": "/api/movies/:id/pitch",
+                    "reason": "generation_failure",
+                    "message": message,
+                }));
+                return Reply::error(502, "Unable to generate a pitch right now.", cors_headers);
+            }
+        };
+
+        let payload = PitchApiBody {
+            id: movie_id,
+            pitch: generated.pitch,
+            moods: generated.moods,
+        };
+        let body = serde_json::to_string(&payload).unwrap_or_else(|_| "{}".to_string());
+        backend.cache_set(cache_key, body.clone(), backend.now_ms());
+
+        backend.log_info(json!({
+            "kind": "movie_pitch_request",
+            "requestId": req_id,
+            "route": "/api/movies/:id/pitch",
+            "status": 200,
+            "cache": "miss",
+            "generationLatencyMs": (backend.now_ms() - started_at) as i64,
+        }));
+
+        let mut headers = cors_headers;
+        headers.push(("Cache-Control", SUCCESS_CACHE_CONTROL.to_string()));
+        Reply::raw_json(200, body, headers)
+    }
+}
+
 #[cfg(target_arch = "wasm32")]
 mod runtime {
     use std::cell::RefCell;
@@ -14,12 +251,13 @@ mod runtime {
         RequestInit, RequestRedirect, Response, Result,
     };
 
-    use crate::pitch::{self, PitchApiBody, DEFAULT_PITCH_MODEL};
+    use crate::pitch::AiPitchRequest;
+    use crate::pitch_route::{self, PitchBackend};
     use crate::proxy::{
-        self, Endpoint, Policy, Reply, ResponseCache, RouteMatch, DEFAULT_CACHE_MAX_ENTRIES,
-        DEFAULT_CACHE_TTL_MS, DEFAULT_SHARE_LANGUAGE, PITCH_CACHE_TTL_MS,
-        PITCH_RATE_LIMITER_PERIOD_SECONDS, RATE_LIMITER_PERIOD_SECONDS, SECURITY_HEADERS,
-        SUCCESS_CACHE_CONTROL,
+        self, Endpoint, LimiterProbe, MissingBindingPolicy, Policy, RateLimitDecision,
+        RateLimitSpec, Reply, ResponseCache, RouteMatch, DEFAULT_CACHE_MAX_ENTRIES,
+        DEFAULT_CACHE_TTL_MS, DEFAULT_SHARE_LANGUAGE, PITCH_CACHE_TTL_MS, RATE_LIMITER_BINDING,
+        RATE_LIMITER_PERIOD_SECONDS, SECURITY_HEADERS, SUCCESS_CACHE_CONTROL,
     };
     use crate::share;
 
@@ -74,19 +312,49 @@ mod runtime {
             .unwrap_or_else(|| format!("worker-{}", now_ms() as i64))
     }
 
-    /// Check a Cloudflare Rate Limiting binding. If the binding is configured,
-    /// fail closed when client identity is missing or the limiter errors.
-    async fn within_rate_limit(env: &Env, request: &Request, binding: &str) -> bool {
+    /// Probe a Cloudflare Rate Limiting binding. When configured, fail closed if
+    /// client identity is missing or the limiter errors.
+    async fn probe_env_rate_limiter(env: &Env, request: &Request, binding: &str) -> LimiterProbe {
         let Ok(limiter) = env.rate_limiter(binding) else {
-            return true;
+            return LimiterProbe::BindingMissing;
         };
         let Some(key) = client_ip(request) else {
-            return false;
+            return LimiterProbe::Denied;
         };
-        limiter
+        if limiter
             .limit(key)
             .await
             .is_ok_and(|outcome| outcome.success)
+        {
+            LimiterProbe::Allowed
+        } else {
+            LimiterProbe::Denied
+        }
+    }
+
+    async fn check_rate_limit(
+        env: &Env,
+        request: &Request,
+        spec: &RateLimitSpec<'_>,
+        cors_headers: &[(&'static str, String)],
+    ) -> std::result::Result<(), Reply> {
+        let probe = probe_env_rate_limiter(env, request, spec.binding).await;
+        match proxy::evaluate_rate_limit(probe, spec, cors_headers) {
+            RateLimitDecision::Allow {
+                missing_binding_log,
+            } => {
+                if let Some(log) = missing_binding_log {
+                    log_error(log);
+                }
+                Ok(())
+            }
+            RateLimitDecision::Reject { reply, error_log } => {
+                if let Some(log) = error_log {
+                    log_error(log);
+                }
+                Err(reply)
+            }
+        }
     }
 
     fn to_worker_response(reply: Reply) -> Result<Response> {
@@ -184,8 +452,18 @@ mod runtime {
             return Reply::raw_json(cached.status, cached.body, headers);
         }
 
-        if !within_rate_limit(env, request, "RATE_LIMITER").await {
-            return Reply::rate_limited(RATE_LIMITER_PERIOD_SECONDS, cors_headers);
+        // Ordinary TMDB reads deliberately fail open when RATE_LIMITER is missing.
+        let rate_limit_spec = RateLimitSpec {
+            binding: RATE_LIMITER_BINDING,
+            period_seconds: RATE_LIMITER_PERIOD_SECONDS,
+            missing_binding_policy: MissingBindingPolicy::FailOpen,
+            unavailable_message: "Movie service is unavailable.",
+            log_kind: "tmdb_proxy_error",
+            route: canonical_path,
+            request_id: req_id,
+        };
+        if let Err(reply) = check_rate_limit(env, request, &rate_limit_spec, &cors_headers).await {
+            return reply;
         }
 
         let Some(token) = tmdb_token(env) else {
@@ -275,6 +553,66 @@ mod runtime {
         }
     }
 
+    struct WorkerPitchBackend<'a> {
+        env: &'a Env,
+        request: &'a Request,
+    }
+
+    impl PitchBackend for WorkerPitchBackend<'_> {
+        fn has_ai(&self) -> bool {
+            self.env.ai("AI").is_ok()
+        }
+
+        fn now_ms(&self) -> f64 {
+            now_ms()
+        }
+
+        fn tmdb_token(&self) -> Option<String> {
+            tmdb_token(self.env)
+        }
+
+        fn pitch_model(&self) -> Option<String> {
+            env_var(self.env, "PITCH_MODEL")
+        }
+
+        fn cache_get(&mut self, key: &str, now: f64) -> Option<String> {
+            PITCH_CACHE.with_borrow_mut(|c| c.get(key, now))
+        }
+
+        fn cache_set(&mut self, key: String, value: String, now: f64) {
+            PITCH_CACHE.with_borrow_mut(|c| c.set(key, value, now));
+        }
+
+        async fn probe_rate_limiter(&mut self, binding: &str) -> LimiterProbe {
+            probe_env_rate_limiter(self.env, self.request, binding).await
+        }
+
+        async fn fetch_tmdb(
+            &mut self,
+            url: &Url,
+            token: &str,
+        ) -> std::result::Result<(u16, String), String> {
+            fetch_tmdb(url, token).await
+        }
+
+        async fn run_ai(
+            &mut self,
+            model: &str,
+            request: &AiPitchRequest,
+        ) -> std::result::Result<Value, String> {
+            let ai = self.env.ai("AI").map_err(|e| e.to_string())?;
+            ai.run(model, request).await.map_err(|e| e.to_string())
+        }
+
+        fn log_info(&mut self, payload: Value) {
+            log_info(payload);
+        }
+
+        fn log_error(&mut self, payload: Value) {
+            log_error(payload);
+        }
+    }
+
     async fn handle_pitch_request(
         env: &Env,
         request: &Request,
@@ -284,147 +622,16 @@ mod runtime {
         cors_headers: Vec<(&'static str, String)>,
         req_id: &str,
     ) -> Reply {
-        let Ok(ai) = env.ai("AI") else {
-            return Reply::error(503, "Movie pitches are unavailable.", cors_headers);
-        };
-
-        let cache_key = proxy::build_cache_key(canonical_path, safe_params);
-        let now = now_ms();
-
-        if let Some(cached_body) = PITCH_CACHE.with_borrow_mut(|c| c.get(&cache_key, now)) {
-            log_info(json!({
-                "kind": "movie_pitch_request",
-                "requestId": req_id,
-                "route": "/api/movies/:id/pitch",
-                "status": 200,
-                "cache": "hit",
-            }));
-            let mut headers = cors_headers;
-            headers.push(("Cache-Control", SUCCESS_CACHE_CONTROL.to_string()));
-            return Reply::raw_json(200, cached_body, headers);
-        }
-
-        if !within_rate_limit(env, request, "RATE_LIMITER").await {
-            return Reply::rate_limited(RATE_LIMITER_PERIOD_SECONDS, cors_headers);
-        }
-        if !within_rate_limit(env, request, "PITCH_RATE_LIMITER").await {
-            return Reply::rate_limited(PITCH_RATE_LIMITER_PERIOD_SECONDS, cors_headers);
-        }
-
-        let Some(token) = tmdb_token(env) else {
-            return Reply::error(502, "Unable to reach the movie service.", cors_headers);
-        };
-
-        let upstream_params =
-            proxy::build_upstream_params(Endpoint::Pitch, safe_params, now as i64);
-        let Ok(upstream_url) =
-            proxy::build_tmdb_url(Endpoint::Pitch, Some(movie_id), &upstream_params)
-        else {
-            return Reply::error(502, "Unable to reach the movie service.", cors_headers);
-        };
-
-        let movie: Value = match fetch_tmdb(&upstream_url, &token).await {
-            Ok((404, _)) => return Reply::error(404, "Movie not found.", cors_headers),
-            Ok((status, text)) if (200..300).contains(&status) => {
-                match serde_json::from_str(&text) {
-                    Ok(val) => val,
-                    Err(err) => {
-                        log_error(json!({
-                            "kind": "movie_pitch_error",
-                            "requestId": req_id,
-                            "route": "/api/movies/:id/pitch",
-                            "reason": "upstream_failure",
-                            "message": err.to_string(),
-                        }));
-                        return Reply::error(
-                            502,
-                            "Unable to reach the movie service.",
-                            cors_headers,
-                        );
-                    }
-                }
-            }
-            Ok((status, _)) => {
-                log_error(json!({
-                    "kind": "movie_pitch_error",
-                    "requestId": req_id,
-                    "route": "/api/movies/:id/pitch",
-                    "reason": "upstream_failure",
-                    "message": format!("TMDB responded with status {status}"),
-                }));
-                return Reply::error(502, "Unable to reach the movie service.", cors_headers);
-            }
-            Err(message) => {
-                log_error(json!({
-                    "kind": "movie_pitch_error",
-                    "requestId": req_id,
-                    "route": "/api/movies/:id/pitch",
-                    "reason": "upstream_failure",
-                    "message": message,
-                }));
-                return Reply::error(502, "Unable to reach the movie service.", cors_headers);
-            }
-        };
-
-        let language = safe_params
-            .get("language")
-            .map(String::as_str)
-            .unwrap_or(DEFAULT_SHARE_LANGUAGE);
-        let model = env_var(env, "PITCH_MODEL")
-            .map(|m| m.trim().to_string())
-            .filter(|m| !m.is_empty())
-            .unwrap_or_else(|| DEFAULT_PITCH_MODEL.to_string());
-
-        let ai_request = pitch::build_ai_request(&movie, language);
-        let started_at = now_ms();
-        let envelope: Value = match ai.run(&model, &ai_request).await {
-            Ok(val) => val,
-            Err(err) => {
-                log_error(json!({
-                    "kind": "movie_pitch_error",
-                    "requestId": req_id,
-                    "route": "/api/movies/:id/pitch",
-                    "reason": "generation_failure",
-                    "message": err.to_string(),
-                }));
-                return Reply::error(502, "Unable to generate a pitch right now.", cors_headers);
-            }
-        };
-
-        let generated = match pitch::parse_workers_ai_envelope(&envelope) {
-            Ok(res) => res,
-            Err(message) => {
-                log_error(json!({
-                    "kind": "movie_pitch_error",
-                    "requestId": req_id,
-                    "route": "/api/movies/:id/pitch",
-                    "reason": "generation_failure",
-                    "message": message,
-                }));
-                return Reply::error(502, "Unable to generate a pitch right now.", cors_headers);
-            }
-        };
-
-        let payload = PitchApiBody {
-            id: movie_id,
-            pitch: generated.pitch,
-            moods: generated.moods,
-        };
-        let body = serde_json::to_string(&payload).unwrap_or_else(|_| "{}".to_string());
-        PITCH_CACHE.with_borrow_mut(|c| c.set(cache_key, body.clone(), now_ms()));
-
-        log_info(json!({
-            "kind": "movie_pitch_request",
-            "requestId": req_id,
-            "route": "/api/movies/:id/pitch",
-            "status": 200,
-            "cache": "miss",
-            "generationLatencyMs": (now_ms() - started_at) as i64,
-        }));
-
-        let mut headers = cors_headers;
-        headers.push(("Cache-Control", SUCCESS_CACHE_CONTROL.to_string()));
-        Reply::raw_json(200, body, headers)
+        let mut backend = WorkerPitchBackend { env, request };
+        pitch_route::execute_pitch_request(
+            &mut backend,
+            movie_id,
+            canonical_path,
+            safe_params,
+            cors_headers,
+            req_id,
+        )
+        .await
     }
 
     async fn handle_share_request(
@@ -462,8 +669,18 @@ mod runtime {
             );
         }
 
-        if !within_rate_limit(env, request, "RATE_LIMITER").await {
-            return Reply::rate_limited(RATE_LIMITER_PERIOD_SECONDS, Vec::new());
+        // Share preview pages deliberately fail open when RATE_LIMITER is missing.
+        let rate_limit_spec = RateLimitSpec {
+            binding: RATE_LIMITER_BINDING,
+            period_seconds: RATE_LIMITER_PERIOD_SECONDS,
+            missing_binding_policy: MissingBindingPolicy::FailOpen,
+            unavailable_message: "Share pages are unavailable.",
+            log_kind: "movie_share_error",
+            route: "/share/movie/:id",
+            request_id: req_id,
+        };
+        if let Err(reply) = check_rate_limit(env, request, &rate_limit_spec, &[]).await {
+            return reply;
         }
 
         let fallback = |status: u16, redirect_path: &str| {
@@ -695,5 +912,316 @@ mod runtime {
         };
 
         to_worker_response(reply)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use std::collections::{BTreeMap, HashMap};
+    use std::future::Future;
+    use std::pin::pin;
+    use std::task::{Context, Poll, Waker};
+
+    use serde_json::{json, Value};
+    use url::Url;
+
+    use crate::pitch::AiPitchRequest;
+    use crate::pitch_route::{execute_pitch_request, PitchBackend};
+    use crate::proxy::{
+        build_cors_headers, LimiterProbe, PITCH_RATE_LIMITER_BINDING, RATE_LIMITER_BINDING,
+        RATE_LIMITER_UNAVAILABLE_REASON,
+    };
+
+    const FAKE_TMDB_TOKEN: &str = "eyJ-test-secret-token";
+
+    fn block_on_ready<F: Future>(future: F) -> F::Output {
+        let mut pinned = pin!(future);
+        let waker = Waker::noop();
+        let mut cx = Context::from_waker(waker);
+        match pinned.as_mut().poll(&mut cx) {
+            Poll::Ready(output) => output,
+            Poll::Pending => panic!("mock future unexpectedly returned Poll::Pending"),
+        }
+    }
+
+    struct MockPitchBackend {
+        probes: HashMap<String, LimiterProbe>,
+        probed_bindings: Vec<String>,
+        tmdb_calls: usize,
+        ai_calls: usize,
+        info_logs: Vec<Value>,
+        error_logs: Vec<Value>,
+        cache: HashMap<String, String>,
+    }
+
+    impl MockPitchBackend {
+        fn new(api_probe: LimiterProbe, pitch_probe: LimiterProbe) -> Self {
+            let mut probes = HashMap::new();
+            probes.insert(RATE_LIMITER_BINDING.to_string(), api_probe);
+            probes.insert(PITCH_RATE_LIMITER_BINDING.to_string(), pitch_probe);
+            Self {
+                probes,
+                probed_bindings: Vec::new(),
+                tmdb_calls: 0,
+                ai_calls: 0,
+                info_logs: Vec::new(),
+                error_logs: Vec::new(),
+                cache: HashMap::new(),
+            }
+        }
+    }
+
+    impl PitchBackend for MockPitchBackend {
+        fn has_ai(&self) -> bool {
+            true
+        }
+
+        fn now_ms(&self) -> f64 {
+            1_000.0
+        }
+
+        fn tmdb_token(&self) -> Option<String> {
+            Some(FAKE_TMDB_TOKEN.to_string())
+        }
+
+        fn pitch_model(&self) -> Option<String> {
+            None
+        }
+
+        fn cache_get(&mut self, key: &str, _now_ms: f64) -> Option<String> {
+            self.cache.get(key).cloned()
+        }
+
+        fn cache_set(&mut self, key: String, value: String, _now_ms: f64) {
+            self.cache.insert(key, value);
+        }
+
+        async fn probe_rate_limiter(&mut self, binding: &str) -> LimiterProbe {
+            self.probed_bindings.push(binding.to_string());
+            self.probes
+                .get(binding)
+                .copied()
+                .unwrap_or(LimiterProbe::BindingMissing)
+        }
+
+        async fn fetch_tmdb(
+            &mut self,
+            _url: &Url,
+            _token: &str,
+        ) -> std::result::Result<(u16, String), String> {
+            self.tmdb_calls += 1;
+            Ok((
+                200,
+                json!({
+                    "id": 687163,
+                    "title": "Project Hail Mary",
+                    "release_date": "2026-03-15",
+                    "genres": [{ "id": 878, "name": "Science Fiction" }],
+                    "runtime": 156
+                })
+                .to_string(),
+            ))
+        }
+
+        async fn run_ai(
+            &mut self,
+            _model: &str,
+            _request: &AiPitchRequest,
+        ) -> std::result::Result<Value, String> {
+            self.ai_calls += 1;
+            Ok(json!({
+                "response": {
+                    "pitch": "A sharp sci-fi survival story.",
+                    "moods": ["tense", "hopeful"]
+                }
+            }))
+        }
+
+        fn log_info(&mut self, payload: Value) {
+            self.info_logs.push(payload);
+        }
+
+        fn log_error(&mut self, payload: Value) {
+            self.error_logs.push(payload);
+        }
+    }
+
+    #[test]
+    fn pitch_fails_closed_when_pitch_rate_limiter_binding_is_missing() {
+        let mut backend =
+            MockPitchBackend::new(LimiterProbe::Allowed, LimiterProbe::BindingMissing);
+        let cors = build_cors_headers(Some("https://cinemaclub.expo.app"), false);
+
+        let reply = block_on_ready(execute_pitch_request(
+            &mut backend,
+            687163,
+            "/api/movies/687163/pitch",
+            &BTreeMap::new(),
+            cors,
+            "req-pitch-missing",
+        ));
+
+        assert_eq!(reply.status, 503);
+        let body: Value = serde_json::from_str(&reply.body).unwrap();
+        assert_eq!(body["error"], "Movie pitches are unavailable.");
+        assert!(reply.headers.iter().any(
+            |(k, v)| *k == "Access-Control-Allow-Origin" && v == "https://cinemaclub.expo.app"
+        ));
+        assert!(reply
+            .headers
+            .iter()
+            .any(|(k, v)| *k == "X-Frame-Options" && v == "DENY"));
+        assert_eq!(backend.tmdb_calls, 0);
+        assert_eq!(backend.ai_calls, 0);
+        assert_eq!(backend.error_logs.len(), 1);
+        let log = &backend.error_logs[0];
+        assert_eq!(log["kind"], "movie_pitch_error");
+        assert_eq!(log["reason"], RATE_LIMITER_UNAVAILABLE_REASON);
+        assert_eq!(log["binding"], PITCH_RATE_LIMITER_BINDING);
+        assert_eq!(log["route"], "/api/movies/:id/pitch");
+        assert_eq!(log["requestId"], "req-pitch-missing");
+        assert!(!log.to_string().contains(FAKE_TMDB_TOKEN));
+    }
+
+    #[test]
+    fn pitch_fails_closed_when_both_rate_limiter_bindings_are_missing() {
+        let mut backend =
+            MockPitchBackend::new(LimiterProbe::BindingMissing, LimiterProbe::BindingMissing);
+
+        let reply = block_on_ready(execute_pitch_request(
+            &mut backend,
+            687163,
+            "/api/movies/687163/pitch",
+            &BTreeMap::new(),
+            Vec::new(),
+            "req-both-missing",
+        ));
+
+        assert_eq!(reply.status, 503);
+        assert_eq!(backend.tmdb_calls, 0);
+        assert_eq!(backend.ai_calls, 0);
+        assert_eq!(backend.error_logs.len(), 2);
+        assert_eq!(
+            backend.error_logs[0]["reason"],
+            RATE_LIMITER_UNAVAILABLE_REASON
+        );
+        assert_eq!(backend.error_logs[0]["binding"], RATE_LIMITER_BINDING);
+        assert_eq!(
+            backend.error_logs[1]["reason"],
+            RATE_LIMITER_UNAVAILABLE_REASON
+        );
+        assert_eq!(backend.error_logs[1]["binding"], PITCH_RATE_LIMITER_BINDING);
+        for log in &backend.error_logs {
+            assert!(!log.to_string().contains(FAKE_TMDB_TOKEN));
+        }
+    }
+
+    #[test]
+    fn pitch_succeeds_and_caches_when_both_limiters_allow() {
+        let mut backend = MockPitchBackend::new(LimiterProbe::Allowed, LimiterProbe::Allowed);
+
+        let first = block_on_ready(execute_pitch_request(
+            &mut backend,
+            687163,
+            "/api/movies/687163/pitch",
+            &BTreeMap::new(),
+            Vec::new(),
+            "req-allow-1",
+        ));
+        assert_eq!(first.status, 200);
+        assert_eq!(backend.tmdb_calls, 1);
+        assert_eq!(backend.ai_calls, 1);
+        assert_eq!(backend.probed_bindings.len(), 2);
+
+        let second = block_on_ready(execute_pitch_request(
+            &mut backend,
+            687163,
+            "/api/movies/687163/pitch",
+            &BTreeMap::new(),
+            Vec::new(),
+            "req-allow-2",
+        ));
+        assert_eq!(second.status, 200);
+        assert_eq!(backend.tmdb_calls, 1);
+        assert_eq!(backend.ai_calls, 1);
+        assert_eq!(backend.probed_bindings.len(), 2);
+    }
+
+    #[test]
+    fn pitch_returns_429_when_either_limiter_denies() {
+        let mut pitch_denied = MockPitchBackend::new(LimiterProbe::Allowed, LimiterProbe::Denied);
+        let reply = block_on_ready(execute_pitch_request(
+            &mut pitch_denied,
+            687163,
+            "/api/movies/687163/pitch",
+            &BTreeMap::new(),
+            Vec::new(),
+            "req-pitch-429",
+        ));
+        assert_eq!(reply.status, 429);
+        assert!(reply
+            .headers
+            .iter()
+            .any(|(k, v)| *k == "Retry-After" && v == "60"));
+        let body: Value = serde_json::from_str(&reply.body).unwrap();
+        assert_eq!(body["parameters"]["retry_after"], 60);
+        assert_eq!(pitch_denied.tmdb_calls, 0);
+        assert_eq!(pitch_denied.ai_calls, 0);
+
+        let mut api_denied = MockPitchBackend::new(LimiterProbe::Denied, LimiterProbe::Allowed);
+        let reply = block_on_ready(execute_pitch_request(
+            &mut api_denied,
+            687163,
+            "/api/movies/687163/pitch",
+            &BTreeMap::new(),
+            Vec::new(),
+            "req-api-429",
+        ));
+        assert_eq!(reply.status, 429);
+        assert!(reply
+            .headers
+            .iter()
+            .any(|(k, v)| *k == "Retry-After" && v == "10"));
+        let body: Value = serde_json::from_str(&reply.body).unwrap();
+        assert_eq!(body["parameters"]["retry_after"], 10);
+        assert_eq!(api_denied.probed_bindings, vec![RATE_LIMITER_BINDING]);
+        assert_eq!(api_denied.tmdb_calls, 0);
+        assert_eq!(api_denied.ai_calls, 0);
+    }
+
+    #[test]
+    fn pitch_still_enforces_pitch_limiter_when_api_limiter_is_missing() {
+        let mut allowed =
+            MockPitchBackend::new(LimiterProbe::BindingMissing, LimiterProbe::Allowed);
+        let reply = block_on_ready(execute_pitch_request(
+            &mut allowed,
+            687163,
+            "/api/movies/687163/pitch",
+            &BTreeMap::new(),
+            Vec::new(),
+            "req-api-missing-allow",
+        ));
+        assert_eq!(reply.status, 200);
+        assert_eq!(allowed.ai_calls, 1);
+        assert_eq!(allowed.error_logs.len(), 1);
+        assert_eq!(allowed.error_logs[0]["binding"], RATE_LIMITER_BINDING);
+
+        let mut denied = MockPitchBackend::new(LimiterProbe::BindingMissing, LimiterProbe::Denied);
+        let reply = block_on_ready(execute_pitch_request(
+            &mut denied,
+            687163,
+            "/api/movies/687163/pitch",
+            &BTreeMap::new(),
+            Vec::new(),
+            "req-api-missing-deny",
+        ));
+        assert_eq!(reply.status, 429);
+        assert!(reply
+            .headers
+            .iter()
+            .any(|(k, v)| *k == "Retry-After" && v == "60"));
+        assert_eq!(denied.ai_calls, 0);
+        assert_eq!(denied.error_logs.len(), 1);
+        assert_eq!(denied.error_logs[0]["binding"], RATE_LIMITER_BINDING);
     }
 }
