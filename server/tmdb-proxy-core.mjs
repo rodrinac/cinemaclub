@@ -24,6 +24,11 @@ export const DEFAULT_PITCH_RATE_LIMIT = Object.freeze({
   refillRatePerSecond: 0.2,
   burstCapacity: 5,
 });
+export const DEFAULT_BIND_HOST = "127.0.0.1";
+export const DEFAULT_NON_LOOPBACK_RATE_LIMIT = Object.freeze({
+  refillRatePerSecond: 20,
+  burstCapacity: 40,
+});
 const CORS_METHODS = "GET, OPTIONS";
 const CORS_HEADERS = "Content-Type";
 
@@ -337,6 +342,58 @@ export const parseRateLimitConfig = ({ rateLimitRps, rateLimitBurst }) => {
     refillRatePerSecond: parsedRps,
     burstCapacity: parsedBurst,
   };
+};
+
+export const parseBindHost = (value) => {
+  if (value == null) {
+    return DEFAULT_BIND_HOST;
+  }
+
+  return String(value).trim() || DEFAULT_BIND_HOST;
+};
+
+export const isLoopbackHost = (host) => {
+  if (typeof host !== "string") {
+    return false;
+  }
+
+  const normalized = host.trim().toLowerCase().replace(/^\[|\]$/g, "");
+  if (!normalized) {
+    return false;
+  }
+
+  if (normalized === "localhost") {
+    return true;
+  }
+
+  if (/^127(?:\.(?:25[0-5]|2[0-4]\d|1\d\d|[1-9]?\d)){3}$/.test(normalized)) {
+    return true;
+  }
+
+  if (normalized.includes(":")) {
+    try {
+      const canonical = new URL(`http://[${normalized}]/`).hostname;
+      return canonical === "[::1]" || /^\[::ffff:7f[0-9a-f]{2}:[0-9a-f]{1,4}\]$/.test(canonical);
+    } catch {
+      return false;
+    }
+  }
+
+  return false;
+};
+
+export const resolveLocalRateLimitConfig = ({ bindHost, rateLimitRps, rateLimitBurst }) => {
+  const configuredRateLimit = parseRateLimitConfig({ rateLimitRps, rateLimitBurst });
+  if (configuredRateLimit) {
+    return configuredRateLimit;
+  }
+
+  return isLoopbackHost(bindHost) ? null : DEFAULT_NON_LOOPBACK_RATE_LIMIT;
+};
+
+export const formatListenUrl = (host, port) => {
+  const formattedHost = host.includes(":") && !host.startsWith("[") ? `[${host}]` : host;
+  return `http://${formattedHost}:${port}`;
 };
 
 export const createRateLimiter = ({ refillRatePerSecond, burstCapacity, now = () => Date.now() }) => {

@@ -1,90 +1,125 @@
+import { realpathSync } from "node:fs";
 import { createServer } from "node:http";
+import { fileURLToPath } from "node:url";
 import { resolveShareAppOrigin } from "./share-page.mjs";
 import {
   API_CONTENT_SECURITY_POLICY,
   SECURITY_HEADERS,
   createResponseCache,
   createTmdbProxy,
+  formatListenUrl,
+  parseBindHost,
   parseCorsAllowOrigin,
-  parseRateLimitConfig,
+  resolveLocalRateLimitConfig,
 } from "./tmdb-proxy-core.mjs";
 
-const port = Number.parseInt(process.env.PORT || "3001", 10);
-const token = process.env.TMDB_API_TOKEN?.trim();
+export const createMoviesApiServer = ({
+  env = process.env,
+  fetchImpl = globalThis.fetch,
+  now = () => Date.now(),
+  log = console,
+} = {}) => {
+  const port = Number.parseInt(env.PORT || "3001", 10);
+  const bindHost = parseBindHost(env.HOST);
+  const token = env.TMDB_API_TOKEN?.trim();
 
-if (!token) {
-  console.error("TMDB_API_TOKEN is required. Add it to .env before starting the API.");
-  process.exit(1);
-}
+  if (!token) {
+    throw new Error("TMDB_API_TOKEN is required. Add it to .env before starting the API.");
+  }
 
-let corsAllowOrigin;
-let rateLimitConfig;
-let shareAppOrigin;
-
-try {
-  corsAllowOrigin = parseCorsAllowOrigin(process.env.CORS_ALLOW_ORIGIN);
-  shareAppOrigin = resolveShareAppOrigin({
-    shareAppOrigin: process.env.SHARE_APP_ORIGIN,
+  const corsAllowOrigin = parseCorsAllowOrigin(env.CORS_ALLOW_ORIGIN);
+  const shareAppOrigin = resolveShareAppOrigin({
+    shareAppOrigin: env.SHARE_APP_ORIGIN,
     corsAllowOrigin,
   });
-  rateLimitConfig = parseRateLimitConfig({
-    rateLimitRps: process.env.RATE_LIMIT_RPS,
-    rateLimitBurst: process.env.RATE_LIMIT_BURST,
+  const rateLimitConfig = resolveLocalRateLimitConfig({
+    bindHost,
+    rateLimitRps: env.RATE_LIMIT_RPS,
+    rateLimitBurst: env.RATE_LIMIT_BURST,
   });
-} catch (error) {
-  console.error(error instanceof Error ? error.message : "Invalid TMDB proxy configuration.");
-  process.exit(1);
-}
 
-const proxy = createTmdbProxy({
-  getToken: async () => token,
-  cache: createResponseCache(),
-  corsAllowOrigin,
-  rateLimitConfig,
-  shareAppOrigin,
-  log: console,
-});
+  const proxy = createTmdbProxy({
+    getToken: async () => token,
+    fetchImpl,
+    cache: createResponseCache({ now }),
+    corsAllowOrigin,
+    rateLimitConfig,
+    shareAppOrigin,
+    log,
+    now,
+  });
 
-let nextRequestId = 1;
+  let nextRequestId = 1;
 
-createServer(async (request, response) => {
-  if (!request.url || !request.url.startsWith("/")) {
-    response.writeHead(400, {
-      "Content-Type": "application/json; charset=utf-8",
-      "Content-Security-Policy": API_CONTENT_SECURITY_POLICY,
-      ...SECURITY_HEADERS,
+  const server = createServer(async (request, response) => {
+    if (!request.url || !request.url.startsWith("/")) {
+      response.writeHead(400, {
+        "Content-Type": "application/json; charset=utf-8",
+        "Content-Security-Policy": API_CONTENT_SECURITY_POLICY,
+        ...SECURITY_HEADERS,
+      });
+      response.end(JSON.stringify({ error: "Invalid request URL." }));
+      return;
+    }
+
+    let requestUrl;
+    try {
+      requestUrl = new URL(request.url, "http://localhost");
+    } catch {
+      response.writeHead(400, {
+        "Content-Type": "application/json; charset=utf-8",
+        "Content-Security-Policy": API_CONTENT_SECURITY_POLICY,
+        ...SECURITY_HEADERS,
+      });
+      response.end(JSON.stringify({ error: "Invalid request URL." }));
+      return;
+    }
+
+    const rawPathname = request.url.split("?")[0].split("#")[0];
+    const result = await proxy({
+      method: request.method || "GET",
+      pathname: requestUrl.pathname,
+      rawPathname,
+      searchParams: requestUrl.searchParams,
+      headers: request.headers,
+      requestId: `local-${nextRequestId}`,
+      clientKey: request.socket.remoteAddress || "unknown",
     });
-    response.end(JSON.stringify({ error: "Invalid request URL." }));
-    return;
+    nextRequestId += 1;
+
+    response.writeHead(result.statusCode, result.headers);
+    response.end(result.body);
+  });
+
+  return { server, port, bindHost, rateLimitConfig };
+};
+
+const isMainModule = () => {
+  if (!process.argv[1]) {
+    return false;
   }
 
-  let requestUrl;
   try {
-    requestUrl = new URL(request.url, "http://localhost");
+    return realpathSync(fileURLToPath(import.meta.url)) === realpathSync(process.argv[1]);
   } catch {
-    response.writeHead(400, {
-      "Content-Type": "application/json; charset=utf-8",
-      "Content-Security-Policy": API_CONTENT_SECURITY_POLICY,
-      ...SECURITY_HEADERS,
-    });
-    response.end(JSON.stringify({ error: "Invalid request URL." }));
-    return;
+    return false;
+  }
+};
+
+if (isMainModule()) {
+  let apiServer;
+  try {
+    apiServer = createMoviesApiServer();
+  } catch (error) {
+    console.error(error instanceof Error ? error.message : "Invalid TMDB proxy configuration.");
+    process.exit(1);
   }
 
-  const rawPathname = request.url.split("?")[0].split("#")[0];
-  const result = await proxy({
-    method: request.method || "GET",
-    pathname: requestUrl.pathname,
-    rawPathname,
-    searchParams: requestUrl.searchParams,
-    headers: request.headers,
-    requestId: `local-${nextRequestId}`,
-    clientKey: request.socket.remoteAddress || "unknown",
+  const { server, port, bindHost } = apiServer;
+  server.listen(port, bindHost, () => {
+    const address = server.address();
+    const boundHost = address && typeof address === "object" ? address.address : bindHost;
+    const boundPort = address && typeof address === "object" ? address.port : port;
+    console.log(`Movies API listening on ${formatListenUrl(boundHost, boundPort)}`);
   });
-  nextRequestId += 1;
-
-  response.writeHead(result.statusCode, result.headers);
-  response.end(result.body);
-}).listen(port, () => {
-  console.log(`Movies API listening on http://localhost:${port}`);
-});
+}
