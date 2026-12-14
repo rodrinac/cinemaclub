@@ -3,10 +3,17 @@ import { TmdbGenre, TmdbMovie } from "../tmdb";
 
 export type GenreFilterMode = "INCLUDING" | "EXCLUDING" | "UNDEFINED";
 
+/** How the Saved list is ordered: newest first, A–Z, or best rated first. */
+export type SavedSort = "RECENT" | "TITLE" | "RATING";
+
+const DEFAULT_SAVED_SORT: SavedSort = "RECENT";
+const SAVED_SORTS: readonly SavedSort[] = ["RECENT", "TITLE", "RATING"];
+
 const BOOKMARKS_KEY = "movie_bookmarks";
 const GENRE_FILTERS_KEY = "genre_filters";
 const GENRE_FILTER_MODE_KEY = "genre_filter_mode";
 const RECENT_SEARCHES_KEY = "recent_searches";
+const SAVED_SORT_KEY = "saved_sort";
 
 /** How many distinct searches the Search screen remembers. */
 const MAX_RECENT_SEARCHES = 8;
@@ -135,6 +142,19 @@ const setGenreFilterMode = async (mode: GenreFilterMode) => {
   getStorage().set(GENRE_FILTER_MODE_KEY, mode);
 };
 
+/** Persisted order for the Saved list. Unknown or missing values fall back to newest first. */
+const getSavedSort = async (): Promise<SavedSort> => {
+  const savedSort = getStorage().getString(SAVED_SORT_KEY);
+
+  return SAVED_SORTS.includes(savedSort as SavedSort)
+    ? (savedSort as SavedSort)
+    : DEFAULT_SAVED_SORT;
+};
+
+const setSavedSort = async (sort: SavedSort) => {
+  getStorage().set(SAVED_SORT_KEY, sort);
+};
+
 /** Recent search terms, most recent first. */
 const getRecentSearches = async (): Promise<string[]> => {
   return readJsonArray<string>(RECENT_SEARCHES_KEY).filter(
@@ -174,11 +194,13 @@ export {
   getGenreFilterMode,
   getGenreFilters,
   getRecentSearches,
+  getSavedSort,
   hasBookmark,
   hasGenreFilter,
   initDB,
   removeBookmark,
   setGenreFilterMode,
+  setSavedSort,
   subscribeToBookmarks,
   toggleGenreFilter,
 };

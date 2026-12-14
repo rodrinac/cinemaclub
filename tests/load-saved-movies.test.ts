@@ -1,8 +1,10 @@
+import type { TmdbMovie } from "../src/api/tmdb/models";
 import {
   partitionSettled,
   savedCountLabel,
   savedMoviesLoadFailureMessage,
   settleInOrder,
+  sortSavedMovies,
 } from "../src/pages/Saved/loadSavedMovies";
 
 const rejected = (reason: string): Promise<never> => {
@@ -102,5 +104,65 @@ describe("savedMoviesLoadFailureMessage", () => {
 
   it("uses the plural copy for more than one failure", () => {
     expect(savedMoviesLoadFailureMessage(3)).toBe("3 saved movies couldn't be loaded");
+  });
+});
+
+const savedMovie = (
+  id: number,
+  title: string,
+  voteAverage = 7.5,
+  voteCount = 100,
+): TmdbMovie => ({ id, title, vote_average: voteAverage, vote_count: voteCount }) as TmdbMovie;
+
+describe("sortSavedMovies", () => {
+  const recent = [
+    savedMovie(3, "Prism City"),
+    savedMovie(1, "Neon Orbit"),
+    savedMovie(2, "Spider-Verse Echo"),
+  ];
+
+  it("keeps bookmark order for recently saved and leaves the input alone", () => {
+    const result = sortSavedMovies(recent, "RECENT");
+
+    expect(result).toEqual(recent);
+    expect(result).not.toBe(recent);
+  });
+
+  it("sorts by title without caring about case", () => {
+    const movies = [
+      savedMovie(1, "the Batman"),
+      savedMovie(2, "Alien"),
+      savedMovie(3, "Dune"),
+    ];
+
+    expect(sortSavedMovies(movies, "TITLE").map((movie) => movie.title)).toEqual([
+      "Alien",
+      "Dune",
+      "the Batman",
+    ]);
+  });
+
+  it("sorts by rating, keeps unrated last, and breaks ties by title", () => {
+    const movies = [
+      savedMovie(1, "Low", 4),
+      savedMovie(2, "Unrated", 0, 0),
+      savedMovie(3, "Zebra", 8),
+      savedMovie(4, "Alpha", 8),
+    ];
+
+    expect(sortSavedMovies(movies, "RATING").map((movie) => movie.title)).toEqual([
+      "Alpha",
+      "Zebra",
+      "Low",
+      "Unrated",
+    ]);
+  });
+
+  it("does not mutate the input for title or rating order", () => {
+    const movies = [...recent];
+    sortSavedMovies(movies, "TITLE");
+    sortSavedMovies(movies, "RATING");
+
+    expect(movies).toEqual(recent);
   });
 });

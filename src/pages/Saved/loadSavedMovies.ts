@@ -1,3 +1,7 @@
+import type { SavedSort } from "@/api/database";
+import type { TmdbMovie } from "@/api/tmdb";
+import { isMovieRated } from "@/utils/movieRating";
+
 export type SettledPartition<T> = {
   values: T[];
   failedCount: number;
@@ -43,4 +47,30 @@ export const savedCountLabel = (count: number): string | null => {
   if (count <= 0) return null;
   const noun = count === 1 ? "movie" : "movies";
   return `${count} ${noun} saved`;
+};
+
+const compareTitles = (a: TmdbMovie, b: TmdbMovie): number =>
+  a.title.localeCompare(b.title, "en", { sensitivity: "base" }) || a.id - b.id;
+
+// Unrated titles sink below every rated one, whatever their zero average.
+const ratingScore = (movie: TmdbMovie): number =>
+  isMovieRated(movie) ? (movie.vote_average ?? 0) : -1;
+
+/**
+ * Orders the loaded Saved cards. `RECENT` keeps the bookmark order (newest
+ * first, as the database returns it); the others fall back to title so equal
+ * ratings stay in a stable, readable order.
+ */
+export const sortSavedMovies = (movies: readonly TmdbMovie[], sort: SavedSort): TmdbMovie[] => {
+  if (sort === "RECENT") return [...movies];
+
+  const sorted = [...movies];
+
+  if (sort === "TITLE") {
+    sorted.sort(compareTitles);
+  } else {
+    sorted.sort((a, b) => ratingScore(b) - ratingScore(a) || compareTitles(a, b));
+  }
+
+  return sorted;
 };

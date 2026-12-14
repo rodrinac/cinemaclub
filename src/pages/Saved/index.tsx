@@ -1,9 +1,11 @@
 import { Ionicons } from "@expo/vector-icons";
-import { useNavigation } from "@react-navigation/native";
+import { useFocusEffect, useNavigation } from "@react-navigation/native";
 import { keepPreviousData, useQuery } from "@tanstack/react-query";
-import React from "react";
+import React, { useCallback, useState } from "react";
 import { ActivityIndicator, FlatList, StyleSheet, Text, View } from "react-native";
 
+import * as database from "@/api/database";
+import type { SavedSort } from "@/api/database";
 import type { TmdbMovie } from "@/api/tmdb";
 import { getMovieDetails } from "@/api/tmdb/movieDetailsCache";
 import AnimatedPressable from "@/components/AnimatedPressable";
@@ -14,7 +16,24 @@ import { useBookmarkIds } from "@/hooks/useBookmarks";
 import Theme from "@/theme";
 import { getPosterColumns, useResponsiveLayout } from "@/theme/layout";
 import { blurActiveElementBeforeNavigate } from "@/utils/focus";
-import { savedCountLabel, savedMoviesLoadFailureMessage, settleInOrder } from "./loadSavedMovies";
+import {
+  savedCountLabel,
+  savedMoviesLoadFailureMessage,
+  settleInOrder,
+  sortSavedMovies,
+} from "./loadSavedMovies";
+
+type SortOption = {
+  value: SavedSort;
+  label: string;
+  accessibilityLabel: string;
+};
+
+const SORT_OPTIONS: SortOption[] = [
+  { value: "RECENT", label: "Recent", accessibilityLabel: "Sort by recently saved" },
+  { value: "TITLE", label: "Title A–Z", accessibilityLabel: "Sort by title" },
+  { value: "RATING", label: "Top rated", accessibilityLabel: "Sort by rating" },
+];
 
 const Saved = () => {
   const navigation = useNavigation();
@@ -23,6 +42,28 @@ const Saved = () => {
   // Live bookmark IDs: removing one here (or on any other screen) updates the
   // list and the header count immediately.
   const savedIds = useBookmarkIds();
+  const [sort, setSort] = useState<SavedSort>("RECENT");
+
+  // The order is a preference, so re-read it whenever Saved is shown. It is
+  // stored on change, not on every render, so a failed write cannot flip it back.
+  useFocusEffect(
+    useCallback(() => {
+      let isActive = true;
+
+      database.getSavedSort().then((savedSort) => {
+        if (isActive) setSort(savedSort);
+      });
+
+      return () => {
+        isActive = false;
+      };
+    }, []),
+  );
+
+  const changeSort = (nextSort: SavedSort) => {
+    setSort(nextSort);
+    database.setSavedSort(nextSort);
+  };
 
   const {
     data: savedMovies,
@@ -42,6 +83,7 @@ const Saved = () => {
   // while details are still loading and still includes ones that failed.
   const savedCountSubtitle = savedIds ? savedCountLabel(savedIds.length) : null;
   const loadedMovies = savedMovies?.values ?? [];
+  const orderedMovies = sortSavedMovies(loadedMovies, sort);
   const failedCount = savedMovies?.failedCount ?? 0;
   // A transport error, or every bookmark failing, is the full-page error.
   // Partial failures still render the movies that loaded.
@@ -98,7 +140,7 @@ const Saved = () => {
     return (
       <FlatList
         key={`saved-columns-${columns}`}
-        data={loadedMovies}
+        data={orderedMovies}
         numColumns={columns}
         keyExtractor={(movie) => movie.id.toString()}
         ListHeaderComponent={
@@ -141,7 +183,45 @@ const Saved = () => {
         subtitle={savedCountSubtitle ?? undefined}
         subtitleTestID="saved-count"
       />
-      <View style={styles.main}>{renderBody()}</View>
+      <View style={styles.main}>
+        {savedIds && savedIds.length > 1 ? (
+          <View style={[styles.sortRow, { paddingHorizontal: isCompact ? 14 : 26 }]}>
+            <View
+              style={styles.sortGroup}
+              accessibilityRole="radiogroup"
+              accessibilityLabel="Sort saved movies"
+            >
+              {SORT_OPTIONS.map((option) => {
+                const isSelected = option.value === sort;
+
+                return (
+                  <AnimatedPressable
+                    key={option.value}
+                    borderless
+                    style={[styles.sortChip, isSelected ? styles.sortChipSelected : null]}
+                    contentStyle={styles.sortChipContent}
+                    onPress={() => changeSort(option.value)}
+                    accessibilityRole="radio"
+                    accessibilityLabel={option.accessibilityLabel}
+                    aria-checked={isSelected}
+                    testID={`saved-sort-${option.value.toLowerCase()}`}
+                  >
+                    <Text
+                      style={[
+                        styles.sortChipLabel,
+                        isSelected ? styles.sortChipLabelSelected : null,
+                      ]}
+                    >
+                      {option.label}
+                    </Text>
+                  </AnimatedPressable>
+                );
+              })}
+            </View>
+          </View>
+        ) : null}
+        {renderBody()}
+      </View>
     </AppShell>
   );
 };
@@ -153,6 +233,42 @@ const styles = StyleSheet.create({
     flex: 1,
     minHeight: 0,
     backgroundColor: Theme.colors.background,
+  },
+  sortRow: {
+    width: "100%",
+    maxWidth: Theme.layout.contentMaxWidth,
+    alignSelf: "center",
+    paddingTop: 12,
+  },
+  sortGroup: {
+    flexDirection: "row",
+    flexWrap: "wrap",
+    gap: 8,
+  },
+  sortChip: {
+    borderRadius: 999,
+    borderWidth: StyleSheet.hairlineWidth,
+    borderColor: Theme.colors.border,
+    backgroundColor: Theme.colors.surface,
+  },
+  sortChipSelected: {
+    borderColor: Theme.colors.gold,
+    backgroundColor: Theme.colors.surfaceAlt,
+  },
+  sortChipContent: {
+    minHeight: 36,
+    justifyContent: "center",
+    paddingHorizontal: 14,
+    paddingVertical: 6,
+  },
+  sortChipLabel: {
+    color: Theme.colors.accentLighter,
+    fontFamily: Theme.fonts.medium,
+    fontSize: Theme.type.caption,
+  },
+  sortChipLabelSelected: {
+    color: Theme.colors.gold,
+    fontFamily: Theme.fonts.semibold,
   },
   list: {
     flex: 1,
