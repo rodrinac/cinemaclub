@@ -512,6 +512,44 @@ test.describe("Web App Smoke Tests (stub)", () => {
     await expect(savedList.getByRole("button", { name: "Neon Orbit", exact: true })).toBeVisible();
   });
 
+  test("sorts saved movies and remembers the choice", async ({ page }) => {
+    await page.goto("/saved");
+    await expect(page.getByTestId("saved-sort-recent")).toHaveCount(0);
+
+    await page.goto("/");
+    await page.getByRole("button", { name: "Save Neon Orbit" }).click();
+    await page.getByRole("button", { name: "Save Spider-Verse Echo" }).click();
+
+    await page.getByTestId("footer-saved").click();
+
+    const savedList = page.getByTestId("saved-movie-list");
+    const posterLabels = () =>
+      savedList.locator('[data-testid^="movie-poster-"]').evaluateAll((nodes) =>
+        nodes.map((node) => node.getAttribute("aria-label")),
+      );
+
+    await expect(savedList).toBeVisible();
+    expect(await posterLabels()).toEqual(["Spider-Verse Echo", "Neon Orbit"]);
+
+    await page.getByTestId("saved-sort-title").click();
+    await expect(page.getByTestId("saved-sort-title")).toHaveAttribute("aria-checked", "true");
+    await expect.poll(posterLabels).toEqual(["Neon Orbit", "Spider-Verse Echo"]);
+
+    await page.reload();
+    await expect(page.getByTestId("saved-sort-title")).toHaveAttribute("aria-checked", "true");
+    await expect
+      .poll(() =>
+        page
+          .getByTestId("saved-movie-list")
+          .locator('[data-testid^="movie-poster-"]')
+          .evaluateAll((nodes) => nodes.map((node) => node.getAttribute("aria-label"))),
+      )
+      .toEqual(["Neon Orbit", "Spider-Verse Echo"]);
+
+    await page.getByTestId("saved-sort-rating").click();
+    await expect(page.getByTestId("saved-sort-rating")).toHaveAttribute("aria-checked", "true");
+  });
+
   test("keeps a movie's bookmark in sync between detail and discover", async ({ page }) => {
     await page.goto("/");
     await expect(page.getByRole("button", { name: "Save Spider-Verse Echo" })).toBeVisible();

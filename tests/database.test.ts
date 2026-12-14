@@ -6,11 +6,13 @@ import {
   getGenreFilterMode,
   getGenreFilters,
   getRecentSearches,
+  getSavedSort,
   hasBookmark,
   hasGenreFilter,
   initDB,
   removeBookmark,
   setGenreFilterMode,
+  setSavedSort,
   subscribeToBookmarks,
   toggleGenreFilter,
 } from "../src/api/database";
@@ -163,6 +165,23 @@ describe("Database API (MMKV-backed)", () => {
       await initDB();
 
       expect(await getRecentSearches()).toEqual(["Dune"]);
+    });
+  });
+
+  describe("Saved sort", () => {
+    it("should default to recently saved", async () => {
+      expect(await getSavedSort()).toBe("RECENT");
+    });
+
+    it("should persist the selected order across a storage reset", async () => {
+      await setSavedSort("TITLE");
+      expect(await getSavedSort()).toBe("TITLE");
+
+      await initDB();
+      expect(await getSavedSort()).toBe("TITLE");
+
+      await setSavedSort("RATING");
+      expect(await getSavedSort()).toBe("RATING");
     });
   });
 });
