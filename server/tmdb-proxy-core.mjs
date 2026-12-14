@@ -581,6 +581,27 @@ const validateQuery = (value) => {
   return !/[\x00-\x1F\x7F]/.test(value);
 };
 
+const toCanonicalParamName = (key) => {
+  switch (key) {
+    case "language":
+      return "language";
+    case "lang":
+      return "lang";
+    case "include_adult":
+      return "include_adult";
+    case "region":
+      return "region";
+    case "page":
+      return "page";
+    case "append_to_response":
+      return "append_to_response";
+    case "query":
+      return "query";
+    default:
+      return null;
+  }
+};
+
 export const validateQueryParams = (searchParams, policyName) => {
   const policy = POLICIES[policyName];
   if (!policy) {
@@ -593,19 +614,20 @@ export const validateQueryParams = (searchParams, policyName) => {
   for (const [key, value] of searchParams.entries()) {
     // Keys are only echoed back once they are known to be on the allowlist,
     // so error bodies never reflect arbitrary client input.
-    if (!policy.allowedFields.has(key)) {
+    const safeKey = toCanonicalParamName(key);
+    if (!safeKey || !policy.allowedFields.has(safeKey)) {
       throw new Error("Unknown parameter.");
     }
 
-    if (seenKeys.has(key)) {
-      throw new Error(`Duplicate parameter: ${key}`);
+    if (seenKeys.has(safeKey)) {
+      throw new Error(`Duplicate parameter: ${safeKey}`);
     }
 
-    seenKeys.add(key);
+    seenKeys.add(safeKey);
 
     let isValid = false;
 
-    switch (key) {
+    switch (safeKey) {
       case "language":
       case "lang":
         isValid = validateLanguage(value);
@@ -631,10 +653,10 @@ export const validateQueryParams = (searchParams, policyName) => {
     }
 
     if (!isValid) {
-      throw new Error(`Invalid value for parameter: ${key}`);
+      throw new Error(`Invalid value for parameter: ${safeKey}`);
     }
 
-    safeParams.set(key, value);
+    safeParams.set(safeKey, value);
   }
 
   if (policyName === "search" && !safeParams.has("query")) {
