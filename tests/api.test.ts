@@ -1,26 +1,41 @@
 import { ChildProcess, spawn } from "node:child_process";
+import os from "node:os";
 import path from "node:path";
+
+const buildCleanServerEnv = (overrides: Record<string, string> = {}) => {
+  const env: NodeJS.ProcessEnv = {
+    ...process.env,
+    TMDB_API_TOKEN: "dummy_token_for_tests",
+    ...overrides,
+  };
+  if (!("HOST" in overrides)) {
+    delete env.HOST;
+  }
+  if (!("RATE_LIMIT_RPS" in overrides)) {
+    delete env.RATE_LIMIT_RPS;
+  }
+  if (!("RATE_LIMIT_BURST" in overrides)) {
+    delete env.RATE_LIMIT_BURST;
+  }
+  return env;
+};
 
 describe("TMDB Proxy API Server (server/movies-api.mjs)", () => {
   let serverProcess: ChildProcess;
+  let startupStdout = "";
   const PORT = 3099;
   const BASE_URL = `http://127.0.0.1:${PORT}`;
 
   beforeAll((done) => {
     const serverPath = path.resolve(__dirname, "../server/movies-api.mjs");
     serverProcess = spawn(process.execPath, [serverPath], {
-      env: {
-        ...process.env,
-        PORT: String(PORT),
-        TMDB_API_TOKEN: "dummy_token_for_tests",
-      },
+      env: buildCleanServerEnv({ PORT: String(PORT) }),
       stdio: "pipe",
     });
 
-    let stdout = "";
     serverProcess.stdout?.on("data", (data) => {
-      stdout += data.toString();
-      if (stdout.includes(`Movies API listening on http://localhost:${PORT}`)) {
+      startupStdout += data.toString();
+      if (startupStdout.includes(`Movies API listening on http://127.0.0.1:${PORT}`)) {
         done();
       }
     });
@@ -107,5 +122,66 @@ describe("TMDB Proxy API Server (server/movies-api.mjs)", () => {
     );
 
     expect(responses.every((response) => response.status === 200)).toBe(true);
+  });
+
+  it("should bind 127.0.0.1 by default and log the real bind address", () => {
+    expect(startupStdout).toContain(`Movies API listening on http://127.0.0.1:${PORT}`);
+  });
+
+  it("should refuse connections on non-loopback interfaces when HOST is unset", async () => {
+    const interfaces = os.networkInterfaces();
+    const lanAddress = Object.values(interfaces)
+      .flat()
+      .find((entry) => entry && entry.family === "IPv4" && !entry.internal)?.address;
+
+    if (!lanAddress) {
+      return;
+    }
+
+    await expect(
+      fetch(`http://${lanAddress}:${PORT}/health`, { signal: AbortSignal.timeout(1500) }),
+    ).rejects.toThrow();
+  });
+
+  it("should log the bound address and respond 200 when HOST=0.0.0.0", async () => {
+    const serverPath = path.resolve(__dirname, "../server/movies-api.mjs");
+    const child = spawn(process.execPath, [serverPath], {
+      env: buildCleanServerEnv({ HOST: "0.0.0.0", PORT: "0" }),
+      stdio: "pipe",
+    });
+
+    try {
+      const listenLine = await new Promise<string>((resolve, reject) => {
+        let output = "";
+        child.stdout?.on("data", (chunk) => {
+          output += chunk.toString();
+          const match = output.match(/Movies API listening on http:\/\/0\.0\.0\.0:(\d+)/);
+          if (match) {
+            resolve(match[0]);
+          }
+        });
+        child.stderr?.on("data", (chunk) => {
+          reject(new Error(`Server stderr: ${chunk.toString()}`));
+        });
+        child.on("exit", (code) => {
+          reject(new Error(`Server exited early with code ${code}`));
+        });
+      });
+
+      const portMatch = listenLine.match(/:(\d+)$/);
+      expect(portMatch).not.toBeNull();
+      const boundPort = portMatch![1];
+      const res = await fetch(`http://127.0.0.1:${boundPort}/health`);
+      expect(res.status).toBe(200);
+    } finally {
+      await new Promise<void>((resolve) => {
+        if (child.killed || child.exitCode !== null) {
+          resolve();
+          return;
+        }
+        child.on("close", () => resolve());
+        child.kill();
+      });
+    }
   });
 });

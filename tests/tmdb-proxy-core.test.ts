@@ -302,4 +302,255 @@ describe("Node TMDB dev proxy baseline security headers", () => {
       assertSecurityHeaders(failedShare.headers, SHARE_PAGE_CSP);
     `);
   });
+
+  it("resolves bind host, loopback detection, listen URLs, and default non-loopback rate limits", () => {
+    runNodeEsm(`
+      import assert from "node:assert/strict";
+      import {
+        DEFAULT_BIND_HOST,
+        DEFAULT_NON_LOOPBACK_RATE_LIMIT,
+        formatListenUrl,
+        isLoopbackHost,
+        parseBindHost,
+        resolveLocalRateLimitConfig,
+      } from "./server/tmdb-proxy-core.mjs";
+
+      assert.equal(parseBindHost(undefined), DEFAULT_BIND_HOST);
+      assert.equal(parseBindHost(null), DEFAULT_BIND_HOST);
+      assert.equal(parseBindHost(""), DEFAULT_BIND_HOST);
+      assert.equal(parseBindHost("   "), DEFAULT_BIND_HOST);
+      assert.equal(parseBindHost(" 0.0.0.0 "), "0.0.0.0");
+
+      for (const loopback of [
+        "127.0.0.1",
+        "127.0.0.2",
+        "localhost",
+        "LOCALHOST",
+        "::1",
+        "[::1]",
+        "0:0:0:0:0:0:0:1",
+        "::ffff:127.0.0.1",
+      ]) {
+        assert.equal(isLoopbackHost(loopback), true, \`expected \${loopback} to be loopback\`);
+      }
+
+      for (const nonLoopback of [
+        "0.0.0.0",
+        "::",
+        "192.168.1.10",
+        "10.0.0.5",
+        "example.com",
+        "127.0.0.1.evil.com",
+        "",
+      ]) {
+        assert.equal(isLoopbackHost(nonLoopback), false, \`expected \${nonLoopback} to be non-loopback\`);
+      }
+
+      assert.equal(
+        resolveLocalRateLimitConfig({
+          bindHost: "127.0.0.1",
+          rateLimitRps: undefined,
+          rateLimitBurst: undefined,
+        }),
+        null,
+      );
+
+      for (const host of ["0.0.0.0", "::", "192.168.1.10"]) {
+        assert.deepEqual(
+          resolveLocalRateLimitConfig({
+            bindHost: host,
+            rateLimitRps: undefined,
+            rateLimitBurst: undefined,
+          }),
+          DEFAULT_NON_LOOPBACK_RATE_LIMIT,
+        );
+      }
+
+      assert.deepEqual(
+        resolveLocalRateLimitConfig({
+          bindHost: "0.0.0.0",
+          rateLimitRps: "5",
+          rateLimitBurst: "10",
+        }),
+        { refillRatePerSecond: 5, burstCapacity: 10 },
+      );
+
+      assert.deepEqual(
+        resolveLocalRateLimitConfig({
+          bindHost: "127.0.0.1",
+          rateLimitRps: "5",
+          rateLimitBurst: "10",
+        }),
+        { refillRatePerSecond: 5, burstCapacity: 10 },
+      );
+
+      assert.throws(() =>
+        resolveLocalRateLimitConfig({
+          bindHost: "127.0.0.1",
+          rateLimitRps: "5",
+          rateLimitBurst: undefined,
+        }),
+      );
+      assert.throws(() =>
+        resolveLocalRateLimitConfig({
+          bindHost: "0.0.0.0",
+          rateLimitRps: "0",
+          rateLimitBurst: "10",
+        }),
+      );
+
+      assert.equal(formatListenUrl("127.0.0.1", 3001), "http://127.0.0.1:3001");
+      assert.equal(formatListenUrl("localhost", 3001), "http://localhost:3001");
+      assert.equal(formatListenUrl("::1", 3001), "http://[::1]:3001");
+      assert.equal(formatListenUrl("::", 3001), "http://[::]:3001");
+    `);
+  });
+
+  it("binds 127.0.0.1 by default without rate limiting and enforces default 429 limits on non-loopback hosts", () => {
+    runNodeEsm(`
+      import assert from "node:assert/strict";
+      import { createMoviesApiServer } from "./server/movies-api.mjs";
+      import { API_CONTENT_SECURITY_POLICY } from "./server/tmdb-proxy-core.mjs";
+
+      const listen = (server, port, host) =>
+        new Promise((resolve, reject) => {
+          server.once("error", reject);
+          server.listen(port, host, () => resolve(server.address()));
+        });
+
+      const close = (server) => new Promise((resolve) => server.close(() => resolve()));
+
+      const stubFetch = async (url) => {
+        const match = String(url).match(/\\/movie\\/(\\d+)/);
+        const id = match ? Number(match[1]) : 1;
+        return new Response(
+          JSON.stringify({
+            id,
+            title: \`Movie \${id}\`,
+            release_date: "2025-01-01",
+            overview: "Test overview",
+          }),
+          { status: 200 },
+        );
+      };
+
+      const silentLog = { info() {}, error() {}, log() {} };
+
+      // 1. Default loopback bind: no rate limiter
+      {
+        const { server, port, bindHost, rateLimitConfig } = createMoviesApiServer({
+          env: { PORT: "0", TMDB_API_TOKEN: "test-token" },
+          fetchImpl: stubFetch,
+          now: () => 1_000_000,
+          log: silentLog,
+        });
+        assert.equal(bindHost, "127.0.0.1");
+        assert.equal(rateLimitConfig, null);
+
+        try {
+          const address = await listen(server, port, bindHost);
+          assert.equal(address.address, "127.0.0.1");
+
+          for (let id = 1; id <= 45; id += 1) {
+            const res = await fetch(\`http://127.0.0.1:\${address.port}/api/movies/\${id}\`);
+            assert.equal(res.status, 200);
+          }
+        } finally {
+          await close(server);
+        }
+      }
+
+      // 2. Non-loopback bind: default burst 40, 41st returns 429 with Retry-After + parameters.retry_after
+      {
+        const { server, port, bindHost } = createMoviesApiServer({
+          env: { HOST: "0.0.0.0", PORT: "0", TMDB_API_TOKEN: "test-token" },
+          fetchImpl: stubFetch,
+          now: () => 1_000_000,
+          log: silentLog,
+        });
+
+        try {
+          const address = await listen(server, port, bindHost);
+          assert.equal(address.address, "0.0.0.0");
+
+          for (let id = 1; id <= 40; id += 1) {
+            const res = await fetch(\`http://127.0.0.1:\${address.port}/api/movies/\${id}\`);
+            assert.equal(res.status, 200);
+          }
+
+          const limited = await fetch(\`http://127.0.0.1:\${address.port}/api/movies/41\`);
+          assert.equal(limited.status, 429);
+          assert.equal(limited.headers.get("content-security-policy"), API_CONTENT_SECURITY_POLICY);
+          const body = await limited.json();
+          assert.ok(body.parameters.retry_after >= 1);
+          assert.equal(limited.headers.get("retry-after"), String(body.parameters.retry_after));
+        } finally {
+          await close(server);
+        }
+      }
+
+      // 3. Non-loopback bind rate-limits /share/movie/:id too
+      {
+        const { server, port, bindHost } = createMoviesApiServer({
+          env: {
+            HOST: "0.0.0.0",
+            PORT: "0",
+            TMDB_API_TOKEN: "test-token",
+            SHARE_APP_ORIGIN: "https://cinemaclub.expo.app",
+          },
+          fetchImpl: stubFetch,
+          now: () => 1_000_000,
+          log: silentLog,
+        });
+
+        try {
+          const address = await listen(server, port, bindHost);
+          for (let id = 1; id <= 40; id += 1) {
+            const res = await fetch(\`http://127.0.0.1:\${address.port}/share/movie/\${id}\`);
+            assert.equal(res.status, 200);
+          }
+
+          const limited = await fetch(\`http://127.0.0.1:\${address.port}/share/movie/41\`);
+          assert.equal(limited.status, 429);
+          const body = await limited.json();
+          assert.ok(body.parameters.retry_after >= 1);
+          assert.equal(limited.headers.get("retry-after"), String(body.parameters.retry_after));
+        } finally {
+          await close(server);
+        }
+      }
+
+      // 4. Non-loopback bind respects explicit RATE_LIMIT_RPS and RATE_LIMIT_BURST overrides
+      {
+        const { server, port, bindHost } = createMoviesApiServer({
+          env: {
+            HOST: "0.0.0.0",
+            PORT: "0",
+            TMDB_API_TOKEN: "test-token",
+            RATE_LIMIT_RPS: "1",
+            RATE_LIMIT_BURST: "2",
+          },
+          fetchImpl: stubFetch,
+          now: () => 1_000_000,
+          log: silentLog,
+        });
+
+        try {
+          const address = await listen(server, port, bindHost);
+          for (let id = 1; id <= 2; id += 1) {
+            const res = await fetch(\`http://127.0.0.1:\${address.port}/api/movies/\${id}\`);
+            assert.equal(res.status, 200);
+          }
+
+          const limited = await fetch(\`http://127.0.0.1:\${address.port}/api/movies/3\`);
+          assert.equal(limited.status, 429);
+          const body = await limited.json();
+          assert.ok(body.parameters.retry_after >= 1);
+          assert.equal(limited.headers.get("retry-after"), String(body.parameters.retry_after));
+        } finally {
+          await close(server);
+        }
+      }
+    `);
+  });
 });

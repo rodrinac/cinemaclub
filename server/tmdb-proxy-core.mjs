@@ -24,6 +24,11 @@ export const DEFAULT_PITCH_RATE_LIMIT = Object.freeze({
   refillRatePerSecond: 0.2,
   burstCapacity: 5,
 });
+export const DEFAULT_BIND_HOST = "127.0.0.1";
+export const DEFAULT_NON_LOOPBACK_RATE_LIMIT = Object.freeze({
+  refillRatePerSecond: 20,
+  burstCapacity: 40,
+});
 const CORS_METHODS = "GET, OPTIONS";
 const CORS_HEADERS = "Content-Type";
 
@@ -339,6 +344,58 @@ export const parseRateLimitConfig = ({ rateLimitRps, rateLimitBurst }) => {
   };
 };
 
+export const parseBindHost = (value) => {
+  if (value == null) {
+    return DEFAULT_BIND_HOST;
+  }
+
+  return String(value).trim() || DEFAULT_BIND_HOST;
+};
+
+export const isLoopbackHost = (host) => {
+  if (typeof host !== "string") {
+    return false;
+  }
+
+  const normalized = host.trim().toLowerCase().replace(/^\[|\]$/g, "");
+  if (!normalized) {
+    return false;
+  }
+
+  if (normalized === "localhost") {
+    return true;
+  }
+
+  if (/^127(?:\.(?:25[0-5]|2[0-4]\d|1\d\d|[1-9]?\d)){3}$/.test(normalized)) {
+    return true;
+  }
+
+  if (normalized.includes(":")) {
+    try {
+      const canonical = new URL(`http://[${normalized}]/`).hostname;
+      return canonical === "[::1]" || /^\[::ffff:7f[0-9a-f]{2}:[0-9a-f]{1,4}\]$/.test(canonical);
+    } catch {
+      return false;
+    }
+  }
+
+  return false;
+};
+
+export const resolveLocalRateLimitConfig = ({ bindHost, rateLimitRps, rateLimitBurst }) => {
+  const configuredRateLimit = parseRateLimitConfig({ rateLimitRps, rateLimitBurst });
+  if (configuredRateLimit) {
+    return configuredRateLimit;
+  }
+
+  return isLoopbackHost(bindHost) ? null : DEFAULT_NON_LOOPBACK_RATE_LIMIT;
+};
+
+export const formatListenUrl = (host, port) => {
+  const formattedHost = host.includes(":") && !host.startsWith("[") ? `[${host}]` : host;
+  return `http://${formattedHost}:${port}`;
+};
+
 export const createRateLimiter = ({ refillRatePerSecond, burstCapacity, now = () => Date.now() }) => {
   const buckets = new Map();
 
@@ -524,6 +581,27 @@ const validateQuery = (value) => {
   return !/[\x00-\x1F\x7F]/.test(value);
 };
 
+const toCanonicalParamName = (key) => {
+  switch (key) {
+    case "language":
+      return "language";
+    case "lang":
+      return "lang";
+    case "include_adult":
+      return "include_adult";
+    case "region":
+      return "region";
+    case "page":
+      return "page";
+    case "append_to_response":
+      return "append_to_response";
+    case "query":
+      return "query";
+    default:
+      return null;
+  }
+};
+
 export const validateQueryParams = (searchParams, policyName) => {
   const policy = POLICIES[policyName];
   if (!policy) {
@@ -536,19 +614,20 @@ export const validateQueryParams = (searchParams, policyName) => {
   for (const [key, value] of searchParams.entries()) {
     // Keys are only echoed back once they are known to be on the allowlist,
     // so error bodies never reflect arbitrary client input.
-    if (!policy.allowedFields.has(key)) {
+    const safeKey = toCanonicalParamName(key);
+    if (!safeKey || !policy.allowedFields.has(safeKey)) {
       throw new Error("Unknown parameter.");
     }
 
-    if (seenKeys.has(key)) {
-      throw new Error(`Duplicate parameter: ${key}`);
+    if (seenKeys.has(safeKey)) {
+      throw new Error(`Duplicate parameter: ${safeKey}`);
     }
 
-    seenKeys.add(key);
+    seenKeys.add(safeKey);
 
     let isValid = false;
 
-    switch (key) {
+    switch (safeKey) {
       case "language":
       case "lang":
         isValid = validateLanguage(value);
@@ -574,10 +653,10 @@ export const validateQueryParams = (searchParams, policyName) => {
     }
 
     if (!isValid) {
-      throw new Error(`Invalid value for parameter: ${key}`);
+      throw new Error(`Invalid value for parameter: ${safeKey}`);
     }
 
-    safeParams.set(key, value);
+    safeParams.set(safeKey, value);
   }
 
   if (policyName === "search" && !safeParams.has("query")) {

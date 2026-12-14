@@ -26,13 +26,13 @@ npm run api
 npm start
 ```
 
-The Expo app talks only to the Movies API proxy. The TMDB bearer token is read by that API from `.env` locally or a Cloudflare Worker secret in production, and it never gets embedded in the client app. On a physical device, set `EXPO_PUBLIC_MOVIES_API_URL` to your machine's LAN address, for example `http://192.168.1.10:3001/api`.
+The Expo app talks only to the Movies API proxy. The TMDB bearer token is read by that API from `.env` locally or a Cloudflare Worker secret in production, and it never gets embedded in the client app. By default, `npm run api` binds `127.0.0.1` (loopback only). For physical-device testing on your LAN, opt in explicitly with `HOST=0.0.0.0 npm run api` (or `HOST=<lan-ip> npm run api`) and set `EXPO_PUBLIC_MOVIES_API_URL` to your machine's LAN address, for example `http://192.168.1.10:3001/api`. Note that binding a non-loopback `HOST` exposes the unauthenticated proxy to the whole network.
 
-The local API defaults to **no CORS headers** and **no in-memory rate limiting**. If you want to exercise the web app from a different origin locally, set `CORS_ALLOW_ORIGIN` to that exact origin before starting `npm run api`.
+The local API defaults to **no CORS headers** and **no in-memory rate limiting** on loopback; binding a non-loopback `HOST` automatically enables a default per-client rate limit (`20` req/s, burst `40`), overridable via `RATE_LIMIT_RPS` and `RATE_LIMIT_BURST`. If you want to exercise the web app from a different origin locally, set `CORS_ALLOW_ORIGIN` to that exact origin before starting `npm run api`.
 
 ## Movies API
 
-`npm run api` starts a small local read-only API on port `3001`. Production runs a Rust/WebAssembly Cloudflare Worker (`worker/`) using Workers AI for movie pitches and keeps the same `/api` contract by setting `EXPO_PUBLIC_MOVIES_API_URL` to `https://<worker-host>/api`. See [docs/cloudflare-worker-runbook.md](docs/cloudflare-worker-runbook.md).
+`npm run api` starts a small local read-only API on `127.0.0.1:3001` (override with `HOST` and `PORT`). Production runs a Rust/WebAssembly Cloudflare Worker (`worker/`) using Workers AI for movie pitches and keeps the same `/api` contract by setting `EXPO_PUBLIC_MOVIES_API_URL` to `https://<worker-host>/api`. See [docs/cloudflare-worker-runbook.md](docs/cloudflare-worker-runbook.md).
 
 - `GET /health`
 - `GET /api/movies/now-playing`, `/api/movies/top-rated`, `/api/movies/upcoming`, `/api/movies/popular`
