@@ -11,6 +11,9 @@ pub const DEFAULT_CACHE_MAX_ENTRIES: usize = 100;
 pub const DEFAULT_SHARE_LANGUAGE: &str = "en-US";
 pub const RATE_LIMITER_PERIOD_SECONDS: u64 = 10;
 pub const PITCH_RATE_LIMITER_PERIOD_SECONDS: u64 = 60;
+pub const RATE_LIMITER_BINDING: &str = "RATE_LIMITER";
+pub const PITCH_RATE_LIMITER_BINDING: &str = "PITCH_RATE_LIMITER";
+pub const RATE_LIMITER_UNAVAILABLE_REASON: &str = "rate_limiter_unavailable";
 pub const API_CONTENT_SECURITY_POLICY: &str = "default-src 'none'; frame-ancestors 'none'";
 pub const SECURITY_HEADERS: &[(&str, &str)] = &[
     (
@@ -106,6 +109,79 @@ pub struct Reply {
     pub status: u16,
     pub headers: Vec<(&'static str, String)>,
     pub body: String,
+}
+
+/// Policy when a Cloudflare Rate Limiting binding is missing (e.g. config drift).
+/// Ordinary TMDB API reads and share pages fail open on a missing `RATE_LIMITER`
+/// binding, while Workers AI pitch generation fails closed (`503`) on a missing
+/// `PITCH_RATE_LIMITER` binding to protect the AI budget.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum MissingBindingPolicy {
+    FailOpen,
+    FailClosed,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum LimiterProbe {
+    BindingMissing,
+    Allowed,
+    Denied,
+}
+
+pub struct RateLimitSpec<'a> {
+    pub binding: &'static str,
+    pub period_seconds: u64,
+    pub missing_binding_policy: MissingBindingPolicy,
+    pub unavailable_message: &'static str,
+    pub log_kind: &'static str,
+    pub route: &'a str,
+    pub request_id: &'a str,
+}
+
+#[derive(Debug, Clone, PartialEq)]
+pub enum RateLimitDecision {
+    Allow {
+        missing_binding_log: Option<serde_json::Value>,
+    },
+    Reject {
+        reply: Reply,
+        error_log: Option<serde_json::Value>,
+    },
+}
+
+pub fn evaluate_rate_limit(
+    probe: LimiterProbe,
+    spec: &RateLimitSpec<'_>,
+    cors_headers: &[(&'static str, String)],
+) -> RateLimitDecision {
+    match probe {
+        LimiterProbe::Allowed => RateLimitDecision::Allow {
+            missing_binding_log: None,
+        },
+        LimiterProbe::Denied => RateLimitDecision::Reject {
+            reply: Reply::rate_limited(spec.period_seconds, cors_headers.to_vec()),
+            error_log: None,
+        },
+        LimiterProbe::BindingMissing => {
+            let log = serde_json::json!({
+                "kind": spec.log_kind,
+                "requestId": spec.request_id,
+                "route": spec.route,
+                "reason": RATE_LIMITER_UNAVAILABLE_REASON,
+                "binding": spec.binding,
+                "message": format!("{} Worker binding is not configured.", spec.binding),
+            });
+            match spec.missing_binding_policy {
+                MissingBindingPolicy::FailOpen => RateLimitDecision::Allow {
+                    missing_binding_log: Some(log),
+                },
+                MissingBindingPolicy::FailClosed => RateLimitDecision::Reject {
+                    reply: Reply::error(503, spec.unavailable_message, cors_headers.to_vec()),
+                    error_log: Some(log),
+                },
+            }
+        }
+    }
 }
 
 fn build_reply_headers(
@@ -1042,5 +1118,98 @@ mod tests {
 
         let html_reply = Reply::html(200, "<!doctype html>".to_string(), hostile_extra);
         assert_security_headers(&html_reply, crate::share::SHARE_PAGE_CSP);
+    }
+
+    #[test]
+    fn evaluate_rate_limit_enforces_missing_binding_policies() {
+        let cors = build_cors_headers(Some("https://cinemaclub.expo.app"), false);
+
+        let pitch_spec = RateLimitSpec {
+            binding: PITCH_RATE_LIMITER_BINDING,
+            period_seconds: PITCH_RATE_LIMITER_PERIOD_SECONDS,
+            missing_binding_policy: MissingBindingPolicy::FailClosed,
+            unavailable_message: "Movie pitches are unavailable.",
+            log_kind: "movie_pitch_error",
+            route: "/api/movies/:id/pitch",
+            request_id: "req-1",
+        };
+        assert_eq!(
+            evaluate_rate_limit(LimiterProbe::Allowed, &pitch_spec, &cors),
+            RateLimitDecision::Allow {
+                missing_binding_log: None,
+            }
+        );
+
+        match evaluate_rate_limit(LimiterProbe::Denied, &pitch_spec, &cors) {
+            RateLimitDecision::Reject { reply, error_log } => {
+                assert_eq!(reply.status, 429);
+                assert!(error_log.is_none());
+                assert_single_header(&reply, "Retry-After", "60");
+                assert_single_header(
+                    &reply,
+                    "Access-Control-Allow-Origin",
+                    "https://cinemaclub.expo.app",
+                );
+                assert_security_headers(&reply, API_CONTENT_SECURITY_POLICY);
+                let body: serde_json::Value = serde_json::from_str(&reply.body).unwrap();
+                assert_eq!(body["parameters"]["retry_after"], 60);
+            }
+            RateLimitDecision::Allow { .. } => panic!("expected 429 rejection"),
+        }
+
+        match evaluate_rate_limit(LimiterProbe::BindingMissing, &pitch_spec, &cors) {
+            RateLimitDecision::Reject { reply, error_log } => {
+                assert_eq!(reply.status, 503);
+                assert_single_header(
+                    &reply,
+                    "Access-Control-Allow-Origin",
+                    "https://cinemaclub.expo.app",
+                );
+                assert_security_headers(&reply, API_CONTENT_SECURITY_POLICY);
+                let body: serde_json::Value = serde_json::from_str(&reply.body).unwrap();
+                assert_eq!(body["error"], "Movie pitches are unavailable.");
+                let log = error_log.expect("expected structured error log");
+                assert_eq!(log["reason"], RATE_LIMITER_UNAVAILABLE_REASON);
+                assert_eq!(log["binding"], PITCH_RATE_LIMITER_BINDING);
+                assert_eq!(log["kind"], "movie_pitch_error");
+                assert_eq!(log["route"], "/api/movies/:id/pitch");
+                assert_eq!(log["requestId"], "req-1");
+            }
+            RateLimitDecision::Allow { .. } => panic!("expected 503 fail-closed rejection"),
+        }
+
+        let api_spec = RateLimitSpec {
+            binding: RATE_LIMITER_BINDING,
+            period_seconds: RATE_LIMITER_PERIOD_SECONDS,
+            missing_binding_policy: MissingBindingPolicy::FailOpen,
+            unavailable_message: "Movie service is unavailable.",
+            log_kind: "tmdb_proxy_error",
+            route: "/api/movies/now-playing",
+            request_id: "req-2",
+        };
+        match evaluate_rate_limit(LimiterProbe::Denied, &api_spec, &cors) {
+            RateLimitDecision::Reject { reply, error_log } => {
+                assert_eq!(reply.status, 429);
+                assert!(error_log.is_none());
+                assert_single_header(&reply, "Retry-After", "10");
+                let body: serde_json::Value = serde_json::from_str(&reply.body).unwrap();
+                assert_eq!(body["parameters"]["retry_after"], 10);
+            }
+            RateLimitDecision::Allow { .. } => panic!("expected 429 rejection"),
+        }
+
+        match evaluate_rate_limit(LimiterProbe::BindingMissing, &api_spec, &cors) {
+            RateLimitDecision::Allow {
+                missing_binding_log,
+            } => {
+                let log = missing_binding_log.expect("expected structured missing-binding log");
+                assert_eq!(log["reason"], RATE_LIMITER_UNAVAILABLE_REASON);
+                assert_eq!(log["binding"], RATE_LIMITER_BINDING);
+                assert_eq!(log["kind"], "tmdb_proxy_error");
+                assert_eq!(log["route"], "/api/movies/now-playing");
+                assert_eq!(log["requestId"], "req-2");
+            }
+            RateLimitDecision::Reject { .. } => panic!("expected fail-open allow"),
+        }
     }
 }

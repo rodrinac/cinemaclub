@@ -65,6 +65,10 @@ Required `production` environment vars:
 
 - `RATE_LIMITER` (50 req / 10 s per `CF-Connecting-IP`, namespace `2001`) applies to cache misses on API and share routes.
 - `PITCH_RATE_LIMITER` (5 req / 60 s per `CF-Connecting-IP`, namespace `2002`) applies to pitch cache misses on top of `RATE_LIMITER`.
+- When bindings are configured, missing `CF-Connecting-IP` or limiter errors fail closed with `429` (`Retry-After` header and `parameters.retry_after` body).
+- When a binding is missing (for example due to config drift):
+  - **Fail open**: ordinary TMDB API reads (`/api/movies/*`, `/api/search/movies`, `/api/genres`) and share preview pages (`/share/movie/:id`) allow requests through if `RATE_LIMITER` is unbound, logging a structured error with `"reason": "rate_limiter_unavailable"`.
+  - **Fail closed**: `GET /api/movies/:id/pitch` returns `503` (`"Movie pitches are unavailable."`) if `PITCH_RATE_LIMITER` is unbound, logs `"reason": "rate_limiter_unavailable"`, and never calls TMDB or Workers AI.
 - `CORS_ALLOW_ORIGIN` is configured in `worker/wrangler.jsonc` and must be a single exact origin (never `*` or a comma-separated list). `SHARE_APP_ORIGIN` defaults to `CORS_ALLOW_ORIGIN`.
 
 ## Local development and testing
