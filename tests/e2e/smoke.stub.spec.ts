@@ -160,7 +160,7 @@ async function installStubRoutes(
     });
   });
 
-  await page.route("**://www.youtube.com/embed/**", async (route) => {
+  await page.route("**://www.youtube-nocookie.com/embed/**", async (route) => {
     await route.fulfill({
       status: 200,
       contentType: "text/html",
@@ -213,9 +213,8 @@ test.describe("Web App Smoke Tests (stub)", () => {
     expect(cspContent).not.toMatch(/'unsafe-eval'/);
     expect(cspContent).not.toMatch(BARE_CSP_STAR_SOURCE);
     expect(cspContent).toMatch(/img-src[^;]*https:\/\/image\.tmdb\.org/);
-    expect(cspContent).toMatch(
-      /frame-src[^;]*https:\/\/www\.youtube\.com[^;]*https:\/\/www\.youtube-nocookie\.com/,
-    );
+    expect(cspContent).toMatch(/frame-src\s+https:\/\/www\.youtube-nocookie\.com(?:\s*;|$)/);
+    expect(cspContent).not.toMatch(/frame-src[^;]*https:\/\/www\.youtube\.com(?:\s|;|$)/);
     expect(cspContent).toMatch(/connect-src[^;]*https:\/\/\*\.workers\.dev/);
 
     await expect(page.getByRole("heading", { name: "Discover" })).toBeVisible();
@@ -235,7 +234,21 @@ test.describe("Web App Smoke Tests (stub)", () => {
     await expect(page.getByTestId("movie-pitch-text")).toHaveText("A stubbed spoiler-free pitch.");
     await expect(page.getByTestId("play-trailer-button")).toBeVisible();
     await page.getByTestId("play-trailer-button").click();
-    await expect(page.locator('iframe[title="Trailer"]')).toBeVisible();
+    const trailerIframe = page.locator('iframe[title="Trailer"]');
+    await expect(trailerIframe).toBeVisible();
+    await expect(trailerIframe).toHaveAttribute(
+      "src",
+      "https://www.youtube-nocookie.com/embed/dQw4w9WgXcQ?autoplay=1&playsinline=1&fs=1",
+    );
+    await expect(trailerIframe).toHaveAttribute(
+      "referrerpolicy",
+      "strict-origin-when-cross-origin",
+    );
+    await expect(trailerIframe).toHaveAttribute(
+      "sandbox",
+      "allow-scripts allow-same-origin allow-presentation",
+    );
+    await expect(trailerIframe).toHaveAttribute("allowfullscreen", "");
     await expect(page.getByTestId("trailer-player-loading")).toHaveCount(0);
     violations.push(...(await readCspViolations(page)));
 
@@ -392,7 +405,21 @@ test.describe("Web App Smoke Tests (stub)", () => {
     await expect(player).toBeVisible();
     await expect(page.getByTestId("trailer-player-close")).toBeFocused();
     await expect(page.getByTestId("trailer-player-loading")).toBeVisible();
-    await expect(page.locator('iframe[title="Trailer"]')).toBeVisible();
+    const trailerIframe = page.locator('iframe[title="Trailer"]');
+    await expect(trailerIframe).toBeVisible();
+    await expect(trailerIframe).toHaveAttribute(
+      "src",
+      "https://www.youtube-nocookie.com/embed/dQw4w9WgXcQ?autoplay=1&playsinline=1&fs=1",
+    );
+    await expect(trailerIframe).toHaveAttribute(
+      "referrerpolicy",
+      "strict-origin-when-cross-origin",
+    );
+    await expect(trailerIframe).toHaveAttribute(
+      "sandbox",
+      "allow-scripts allow-same-origin allow-presentation",
+    );
+    await expect(trailerIframe).toHaveAttribute("allowfullscreen", "");
     await expect(page.getByTestId("trailer-player-loading")).toHaveCount(0);
     await expect
       .poll(async () => (await player.boundingBox())?.width)
@@ -760,8 +787,8 @@ test.describe("Web App Smoke Tests (stub)", () => {
   });
 
   test("recovers the inline trailer player when iframe load stalls", async ({ page }) => {
-    await page.unroute("**://www.youtube.com/embed/**");
-    await page.route("**://www.youtube.com/embed/**", async (route) => {
+    await page.unroute("**://www.youtube-nocookie.com/embed/**");
+    await page.route("**://www.youtube-nocookie.com/embed/**", async (route) => {
       await new Promise<void>((resolve) => {
         setTimeout(() => resolve(), 7000);
       });

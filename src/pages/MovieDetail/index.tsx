@@ -9,7 +9,11 @@ import Theme from "@/theme";
 import { BrandArt } from "@/theme/brandArt";
 import { useResponsiveLayout } from "@/theme/layout";
 import { formatVoteCount, isMovieRated } from "@/utils/movieRating";
-import { pickMovieTrailer } from "@/utils/movieTrailer";
+import {
+  buildYouTubeEmbedUrl,
+  buildYouTubeWatchUrl,
+  pickMovieTrailer,
+} from "@/utils/movieTrailer";
 import { updateWebSeoMetadata } from "@/utils/seoMeta";
 import { Ionicons } from "@expo/vector-icons";
 import { useNavigation, type StaticScreenProps } from "@react-navigation/native";
@@ -141,12 +145,8 @@ const MovieDetail = ({ route }: Props) => {
     });
   }, [movie]);
 
-  const trailerEmbedUrl = movieTrailer
-    ? `https://www.youtube.com/embed/${movieTrailer.key}?autoplay=1&playsinline=1&fs=1`
-    : undefined;
-  const trailerWatchUrl = movieTrailer
-    ? `https://www.youtube.com/watch?v=${movieTrailer.key}`
-    : undefined;
+  const trailerEmbedUrl = movieTrailer ? buildYouTubeEmbedUrl(movieTrailer.key) : undefined;
+  const trailerWatchUrl = movieTrailer ? buildYouTubeWatchUrl(movieTrailer.key) : undefined;
 
   const clearTrailerLoadingTimers = useCallback(() => {
     if (trailerLoadingTimeoutRef.current) {
@@ -467,6 +467,8 @@ const MovieDetail = ({ route }: Props) => {
                 allow:
                   "accelerometer; autoplay; clipboard-write; encrypted-media; gyroscope; picture-in-picture; web-share",
                 allowFullScreen: true,
+                referrerPolicy: "strict-origin-when-cross-origin",
+                sandbox: "allow-scripts allow-same-origin allow-presentation",
                 onLoad: handleTrailerIframeReady,
                 onError: handleTrailerIframeFailure,
                 title: "Trailer",
