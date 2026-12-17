@@ -11,6 +11,7 @@ import {
   hasGenreFilter,
   initDB,
   removeBookmark,
+  removeRecentSearch,
   setGenreFilterMode,
   setSavedSort,
   subscribeToBookmarks,
@@ -158,6 +159,33 @@ describe("Database API (MMKV-backed)", () => {
       await clearRecentSearches();
 
       expect(await getRecentSearches()).toEqual([]);
+    });
+
+    it("should remove one search and keep the rest in order", async () => {
+      await addRecentSearch("Dune");
+      await addRecentSearch("Arrival");
+      await addRecentSearch("Heat");
+
+      const remaining = await removeRecentSearch("Arrival");
+
+      expect(remaining).toEqual(["Heat", "Dune"]);
+      expect(await getRecentSearches()).toEqual(["Heat", "Dune"]);
+    });
+
+    it("should match the removed search case-insensitively and trimmed", async () => {
+      await addRecentSearch("blade runner");
+
+      await removeRecentSearch("  Blade Runner  ");
+
+      expect(await getRecentSearches()).toEqual([]);
+    });
+
+    it("should leave the list alone when the search is unknown", async () => {
+      await addRecentSearch("Dune");
+
+      const remaining = await removeRecentSearch("Nope");
+
+      expect(remaining).toEqual(["Dune"]);
     });
 
     it("should keep searches after the storage handle is reset", async () => {

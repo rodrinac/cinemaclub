@@ -182,6 +182,19 @@ const addRecentSearch = async (query: string): Promise<string[]> => {
   return next;
 };
 
+/**
+ * Drops one recent search (case-insensitively) and returns the updated list.
+ * Unknown terms are a no-op, so a stale chip cannot remove anything else.
+ */
+const removeRecentSearch = async (query: string): Promise<string[]> => {
+  const normalized = normalizeSearchQuery(query).toLowerCase();
+  const previous = await getRecentSearches();
+  const next = previous.filter((entry) => entry.toLowerCase() !== normalized);
+
+  writeJsonArray(RECENT_SEARCHES_KEY, next);
+  return next;
+};
+
 const clearRecentSearches = async () => {
   getStorage().remove(RECENT_SEARCHES_KEY);
 };
@@ -199,6 +212,7 @@ export {
   hasGenreFilter,
   initDB,
   removeBookmark,
+  removeRecentSearch,
   setGenreFilterMode,
   setSavedSort,
   subscribeToBookmarks,
