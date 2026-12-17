@@ -141,6 +141,10 @@ const SearchMovie = () => {
     database.clearRecentSearches();
   };
 
+  const handleRemoveRecentSearch = (term: string) => {
+    database.removeRecentSearch(term).then(setRecentSearches);
+  };
+
   const handleEndReached = useCallback(() => {
     if (!hasUserScrollIntentRef.current || isFetchingNextPage || !hasNextPage) {
       return;
@@ -287,19 +291,33 @@ const SearchMovie = () => {
                     </View>
                     <View style={styles.recentChips}>
                       {recentSearches.map((term, index) => (
-                        <AnimatedPressable
-                          key={term}
-                          onPress={() => runSearch(term)}
-                          accessibilityRole="button"
-                          accessibilityLabel={`Search ${term} again`}
-                          contentStyle={styles.recentChip}
-                          testID={`search-recent-chip-${index}`}
-                        >
-                          <Ionicons name="time-outline" size={14} color={Theme.colors.textMuted} />
-                          <Text style={styles.recentChipText} numberOfLines={1}>
-                            {term}
-                          </Text>
-                        </AnimatedPressable>
+                        <View key={term} style={styles.recentChip}>
+                          <AnimatedPressable
+                            onPress={() => runSearch(term)}
+                            accessibilityRole="button"
+                            accessibilityLabel={`Search ${term} again`}
+                            contentStyle={styles.recentChipMain}
+                            testID={`search-recent-chip-${index}`}
+                          >
+                            <Ionicons
+                              name="time-outline"
+                              size={14}
+                              color={Theme.colors.textMuted}
+                            />
+                            <Text style={styles.recentChipText} numberOfLines={1}>
+                              {term}
+                            </Text>
+                          </AnimatedPressable>
+                          <AnimatedPressable
+                            onPress={() => handleRemoveRecentSearch(term)}
+                            accessibilityRole="button"
+                            accessibilityLabel={`Remove ${term} from recent searches`}
+                            contentStyle={styles.recentChipRemove}
+                            testID={`search-recent-remove-${index}`}
+                          >
+                            <Ionicons name="close" size={14} color={Theme.colors.textMuted} />
+                          </AnimatedPressable>
+                        </View>
                       ))}
                     </View>
                   </View>
@@ -533,15 +551,28 @@ const styles = StyleSheet.create({
   },
   recentChip: {
     flexDirection: "row",
-    alignItems: "center",
-    gap: 6,
-    maxWidth: 220,
+    alignItems: "stretch",
+    maxWidth: 240,
     minHeight: 36,
-    paddingHorizontal: 12,
     borderRadius: 18,
     borderWidth: StyleSheet.hairlineWidth,
     borderColor: Theme.colors.border,
     backgroundColor: Theme.colors.surface,
+    overflow: "hidden",
+  },
+  recentChipMain: {
+    flexDirection: "row",
+    alignItems: "center",
+    gap: 6,
+    flexShrink: 1,
+    paddingLeft: 12,
+    paddingVertical: 6,
+  },
+  recentChipRemove: {
+    width: 32,
+    minHeight: 36,
+    alignItems: "center",
+    justifyContent: "center",
   },
   recentChipText: {
     flexShrink: 1,

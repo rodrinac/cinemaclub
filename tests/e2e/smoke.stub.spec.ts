@@ -709,6 +709,38 @@ test.describe("Web App Smoke Tests (stub)", () => {
     await expect(page.getByTestId("search-recent-searches")).toHaveCount(0);
   });
 
+  test("removes a single recent search without touching the others", async ({ page }) => {
+    await page.goto("/search");
+    const searchInput = page.getByRole("textbox", { name: "Search movies" });
+
+    for (const term of ["spider", "dune"]) {
+      await searchInput.fill(term);
+      await searchInput.press("Enter");
+      await expect(page.locator('[data-testid^="movie-poster-"]').first()).toBeAttached();
+      await page.getByTestId("search-clear-button").click();
+    }
+
+    await expect(page.getByTestId("search-recent-chip-0")).toContainText("dune");
+    await expect(page.getByTestId("search-recent-chip-1")).toContainText("spider");
+
+    await page.getByRole("button", { name: "Remove dune from recent searches" }).click();
+
+    // Only the removed term disappears, and the field keeps its current value.
+    await expect(page.getByTestId("search-recent-searches")).toBeVisible();
+    await expect(page.getByTestId("search-recent-chip-0")).toContainText("spider");
+    await expect(page.getByTestId("search-recent-chip-1")).toHaveCount(0);
+    await expect(searchInput).toHaveValue("");
+
+    // The removal is persisted, not just hidden.
+    await page.reload();
+    await expect(page.getByTestId("search-recent-chip-0")).toContainText("spider");
+    await expect(page.getByTestId("search-recent-chip-1")).toHaveCount(0);
+
+    // Removing the last one hides the whole block.
+    await page.getByRole("button", { name: "Remove spider from recent searches" }).click();
+    await expect(page.getByTestId("search-recent-searches")).toHaveCount(0);
+  });
+
   test("lets the user retry a failed search", async ({ page }) => {
     await page.goto("/search");
     await expect(page.getByTestId("search-empty-state")).toContainText("Find a movie");
