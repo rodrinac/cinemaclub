@@ -5,6 +5,7 @@ import {
   savedMoviesLoadFailureMessage,
   settleInOrder,
   sortSavedMovies,
+  filterSavedMovies,
 } from "../src/pages/Saved/loadSavedMovies";
 
 const rejected = (reason: string): Promise<never> => {
@@ -164,5 +165,22 @@ describe("sortSavedMovies", () => {
     sortSavedMovies(movies, "RATING");
 
     expect(movies).toEqual(recent);
+  });
+});
+
+describe("filterSavedMovies", () => {
+  const movies = [
+    { id: 1, title: "Amélie" },
+    { id: 2, title: "Neon Orbit" },
+  ] as never[];
+
+  it("matches ignoring case, accents and spaces", () => {
+    expect(filterSavedMovies(movies, "  AMELIE ").map((m) => m.id)).toEqual([1]);
+    expect(filterSavedMovies(movies, "orb").map((m) => m.id)).toEqual([2]);
+  });
+
+  it("keeps everything for blank text and nothing for no match", () => {
+    expect(filterSavedMovies(movies, "   ")).toHaveLength(2);
+    expect(filterSavedMovies(movies, "zzz")).toHaveLength(0);
   });
 });
