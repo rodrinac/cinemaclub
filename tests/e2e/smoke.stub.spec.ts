@@ -539,6 +539,27 @@ test.describe("Web App Smoke Tests (stub)", () => {
     await expect(savedList.getByRole("button", { name: "Neon Orbit", exact: true })).toBeVisible();
   });
 
+  test("filters saved movies by title", async ({ page }) => {
+    await page.goto("/");
+    await page.getByRole("button", { name: "Save Spider-Verse Echo" }).click();
+    await page.getByRole("button", { name: "Save Neon Orbit" }).click();
+    await page.getByTestId("footer-saved").click();
+
+    const savedList = page.getByTestId("saved-movie-list");
+    await expect(savedList.getByRole("button", { name: "Neon Orbit", exact: true })).toBeVisible();
+
+    await page.getByTestId("saved-filter-input").fill("neon");
+    await expect(savedList.getByRole("button", { name: "Neon Orbit", exact: true })).toBeVisible();
+    await expect(savedList.getByRole("button", { name: "Spider-Verse Echo", exact: true })).toHaveCount(0);
+    await expect(page.getByTestId("saved-count")).toHaveText("2 movies saved");
+
+    await page.getByTestId("saved-filter-input").fill("zzz");
+    await expect(page.getByTestId("saved-filter-empty")).toBeVisible();
+
+    await page.getByTestId("saved-filter-input").fill("");
+    await expect(savedList.getByRole("button", { name: "Spider-Verse Echo", exact: true })).toBeVisible();
+  });
+
   test("sorts saved movies and remembers the choice", async ({ page }) => {
     await page.goto("/saved");
     await expect(page.getByTestId("saved-sort-recent")).toHaveCount(0);

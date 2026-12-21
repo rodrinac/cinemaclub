@@ -74,3 +74,18 @@ export const sortSavedMovies = (movies: readonly TmdbMovie[], sort: SavedSort): 
 
   return sorted;
 };
+
+/**
+ * Keeps the saved movies whose title contains the typed text, ignoring case,
+ * accents and surrounding spaces. Blank text keeps everything.
+ */
+export const filterSavedMovies = (movies: readonly TmdbMovie[], query: string): TmdbMovie[] => {
+  const normalize = (value: string): string =>
+    value
+      .normalize("NFD")
+      .replace(/[\u0300-\u036f]/g, "")
+      .toLowerCase();
+  const needle = normalize(query.trim());
+  if (!needle) return [...movies];
+  return movies.filter((movie) => normalize(movie.title).includes(needle));
+};

@@ -2,7 +2,7 @@ import { Ionicons } from "@expo/vector-icons";
 import { useFocusEffect, useNavigation } from "@react-navigation/native";
 import { keepPreviousData, useQuery } from "@tanstack/react-query";
 import React, { useCallback, useState } from "react";
-import { ActivityIndicator, FlatList, StyleSheet, Text, View } from "react-native";
+import { ActivityIndicator, FlatList, StyleSheet, Text, TextInput, View } from "react-native";
 
 import * as database from "@/api/database";
 import type { SavedSort } from "@/api/database";
@@ -17,6 +17,7 @@ import Theme from "@/theme";
 import { getPosterColumns, useResponsiveLayout } from "@/theme/layout";
 import { blurActiveElementBeforeNavigate } from "@/utils/focus";
 import {
+  filterSavedMovies,
   savedCountLabel,
   savedMoviesLoadFailureMessage,
   settleInOrder,
@@ -43,6 +44,7 @@ const Saved = () => {
   // list and the header count immediately.
   const savedIds = useBookmarkIds();
   const [sort, setSort] = useState<SavedSort>("RECENT");
+  const [filterText, setFilterText] = useState("");
 
   // The order is a preference, so re-read it whenever Saved is shown. It is
   // stored on change, not on every render, so a failed write cannot flip it back.
@@ -83,7 +85,7 @@ const Saved = () => {
   // while details are still loading and still includes ones that failed.
   const savedCountSubtitle = savedIds ? savedCountLabel(savedIds.length) : null;
   const loadedMovies = savedMovies?.values ?? [];
-  const orderedMovies = sortSavedMovies(loadedMovies, sort);
+  const orderedMovies = filterSavedMovies(sortSavedMovies(loadedMovies, sort), filterText);
   const failedCount = savedMovies?.failedCount ?? 0;
   // A transport error, or every bookmark failing, is the full-page error.
   // Partial failures still render the movies that loaded.
@@ -133,6 +135,15 @@ const Saved = () => {
           >
             <Text style={styles.stateActionText}>Retry</Text>
           </AnimatedPressable>
+        </View>
+      );
+    }
+
+    if (orderedMovies.length === 0 && filterText.trim()) {
+      return (
+        <View style={styles.state} testID="saved-filter-empty">
+          <Text style={styles.stateTitle}>No saved movie matches</Text>
+          <Text style={styles.stateBody}>Try a different title.</Text>
         </View>
       );
     }
@@ -220,6 +231,21 @@ const Saved = () => {
             </View>
           </View>
         ) : null}
+        {savedIds && savedIds.length > 1 ? (
+          <View style={[styles.sortRow, { paddingHorizontal: isCompact ? 14 : 26 }]}>
+            <TextInput
+              value={filterText}
+              onChangeText={setFilterText}
+              placeholder="Filter saved by title"
+              placeholderTextColor={Theme.colors.textMuted}
+              accessibilityLabel="Filter saved movies by title"
+              autoCapitalize="none"
+              autoCorrect={false}
+              style={styles.filterInput}
+              testID="saved-filter-input"
+            />
+          </View>
+        ) : null}
         {renderBody()}
       </View>
     </AppShell>
@@ -239,6 +265,17 @@ const styles = StyleSheet.create({
     maxWidth: Theme.layout.contentMaxWidth,
     alignSelf: "center",
     paddingTop: 12,
+  },
+  filterInput: {
+    minHeight: 40,
+    paddingHorizontal: 14,
+    borderRadius: 999,
+    borderWidth: StyleSheet.hairlineWidth,
+    borderColor: Theme.colors.border,
+    backgroundColor: Theme.colors.surface,
+    color: Theme.colors.text,
+    fontFamily: Theme.fonts.body,
+    fontSize: Theme.type.meta,
   },
   sortGroup: {
     flexDirection: "row",
