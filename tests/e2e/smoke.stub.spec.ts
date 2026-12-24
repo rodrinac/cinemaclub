@@ -548,15 +548,21 @@ test.describe("Web App Smoke Tests (stub)", () => {
     const savedList = page.getByTestId("saved-movie-list");
     await expect(savedList.getByRole("button", { name: "Neon Orbit", exact: true })).toBeVisible();
 
+    await expect(page.getByTestId("saved-filter-clear")).toHaveCount(0);
     await page.getByTestId("saved-filter-input").fill("neon");
     await expect(savedList.getByRole("button", { name: "Neon Orbit", exact: true })).toBeVisible();
     await expect(savedList.getByRole("button", { name: "Spider-Verse Echo", exact: true })).toHaveCount(0);
     await expect(page.getByTestId("saved-count")).toHaveText("2 movies saved");
 
+    await page.getByTestId("saved-filter-clear").click();
+    await expect(page.getByTestId("saved-filter-input")).toHaveValue("");
+    await expect(savedList.getByRole("button", { name: "Spider-Verse Echo", exact: true })).toBeVisible();
+
     await page.getByTestId("saved-filter-input").fill("zzz");
     await expect(page.getByTestId("saved-filter-empty")).toBeVisible();
 
-    await page.getByTestId("saved-filter-input").fill("");
+    await page.getByTestId("saved-filter-empty-clear").click();
+    await expect(page.getByTestId("saved-filter-input")).toHaveValue("");
     await expect(savedList.getByRole("button", { name: "Spider-Verse Echo", exact: true })).toBeVisible();
   });
 
