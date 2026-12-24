@@ -13,6 +13,7 @@ const TMDB_ORIGIN = TMDB_BASE_URL.origin;
 const TMDB_API_PATH_PREFIX = TMDB_BASE_URL.pathname;
 const DEFAULT_CACHE_TTL_MS = 60_000;
 export const DEFAULT_CACHE_MAX_ENTRIES = 100;
+export const DEFAULT_RATE_LIMIT_MAX_ENTRIES = 10_000;
 export const DEFAULT_UPSTREAM_TIMEOUT_MS = 10_000;
 export const PITCH_CACHE_TTL_MS = 24 * 60 * 60 * 1000;
 // Keeps the pitch route responsive: the TMDB lookup gets a short budget so the
@@ -396,13 +397,78 @@ export const formatListenUrl = (host, port) => {
   return `http://${formattedHost}:${port}`;
 };
 
-export const createRateLimiter = ({ refillRatePerSecond, burstCapacity, now = () => Date.now() }) => {
+export const createRateLimiter = ({
+  refillRatePerSecond,
+  burstCapacity,
+  maxEntries = DEFAULT_RATE_LIMIT_MAX_ENTRIES,
+  now = () => Date.now(),
+}) => {
+  if (!Number.isInteger(maxEntries) || maxEntries < 1) {
+    throw new Error("maxEntries must be a positive integer.");
+  }
+
   const buckets = new Map();
+  const minRefillIntervalMs = Math.max(1, Math.ceil(1000 / refillRatePerSecond));
+  const fullRefillMs = Math.max(1, Math.ceil((burstCapacity / refillRatePerSecond) * 1000));
+  let lastSweepAt = null;
+
+  const isBucketIdle = (bucket, nowMs) => {
+    const elapsedSeconds = (nowMs - bucket.lastRefill) / 1000;
+    if (elapsedSeconds <= 0) {
+      return bucket.tokens >= burstCapacity;
+    }
+
+    return bucket.tokens + elapsedSeconds * refillRatePerSecond >= burstCapacity;
+  };
+
+  const evictIdleBuckets = (nowMs) => {
+    for (const [key, bucket] of buckets) {
+      if (isBucketIdle(bucket, nowMs)) {
+        buckets.delete(key);
+      }
+    }
+    lastSweepAt = nowMs;
+  };
+
+  const evictLeadingIdleBuckets = (nowMs) => {
+    for (const [key, bucket] of buckets) {
+      if (!isBucketIdle(bucket, nowMs)) {
+        break;
+      }
+      buckets.delete(key);
+    }
+  };
 
   return {
+    get size() {
+      return buckets.size;
+    },
     consume(clientKey = "unknown") {
       const bucketKey = clientKey || "unknown";
       const nowMs = now();
+
+      if (lastSweepAt === null || nowMs < lastSweepAt) {
+        lastSweepAt = nowMs;
+        evictLeadingIdleBuckets(nowMs);
+      } else if (nowMs - lastSweepAt >= fullRefillMs) {
+        evictIdleBuckets(nowMs);
+      } else {
+        evictLeadingIdleBuckets(nowMs);
+      }
+
+      if (!buckets.has(bucketKey) && buckets.size >= maxEntries) {
+        if (nowMs - lastSweepAt >= minRefillIntervalMs) {
+          evictIdleBuckets(nowMs);
+        }
+
+        if (buckets.size >= maxEntries) {
+          return {
+            allowed: false,
+            retryAfter: Math.max(1, Math.ceil(1 / refillRatePerSecond)),
+          };
+        }
+      }
+
       const bucket = buckets.get(bucketKey) ?? {
         tokens: burstCapacity,
         lastRefill: nowMs,
@@ -419,11 +485,13 @@ export const createRateLimiter = ({ refillRatePerSecond, burstCapacity, now = ()
 
       if (bucket.tokens < 1) {
         const retryAfter = Math.max(1, Math.ceil((1 - bucket.tokens) / refillRatePerSecond));
+        buckets.delete(bucketKey);
         buckets.set(bucketKey, bucket);
         return { allowed: false, retryAfter };
       }
 
       bucket.tokens -= 1;
+      buckets.delete(bucketKey);
       buckets.set(bucketKey, bucket);
       return { allowed: true, retryAfter: 0 };
     },
