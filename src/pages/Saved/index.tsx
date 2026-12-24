@@ -144,6 +144,15 @@ const Saved = () => {
         <View style={styles.state} testID="saved-filter-empty">
           <Text style={styles.stateTitle}>No saved movie matches</Text>
           <Text style={styles.stateBody}>Try a different title.</Text>
+          <AnimatedPressable
+            onPress={() => setFilterText("")}
+            accessibilityRole="button"
+            accessibilityLabel="Clear saved filter"
+            contentStyle={styles.stateAction}
+            testID="saved-filter-empty-clear"
+          >
+            <Text style={styles.stateActionText}>Clear filter</Text>
+          </AnimatedPressable>
         </View>
       );
     }
@@ -233,17 +242,36 @@ const Saved = () => {
         ) : null}
         {savedIds && savedIds.length > 1 ? (
           <View style={[styles.sortRow, { paddingHorizontal: isCompact ? 14 : 26 }]}>
-            <TextInput
-              value={filterText}
-              onChangeText={setFilterText}
-              placeholder="Filter saved by title"
-              placeholderTextColor={Theme.colors.textMuted}
-              accessibilityLabel="Filter saved movies by title"
-              autoCapitalize="none"
-              autoCorrect={false}
-              style={styles.filterInput}
-              testID="saved-filter-input"
-            />
+            <View style={styles.filterInputWrap}>
+              <TextInput
+                value={filterText}
+                onChangeText={setFilterText}
+                placeholder="Filter saved by title"
+                placeholderTextColor={Theme.colors.textMuted}
+                accessibilityLabel="Filter saved movies by title"
+                autoCapitalize="none"
+                autoCorrect={false}
+                style={styles.filterInput}
+                testID="saved-filter-input"
+              />
+              {filterText.length > 0 ? (
+                <AnimatedPressable
+                  borderless
+                  onPress={() => setFilterText("")}
+                  accessibilityRole="button"
+                  accessibilityLabel="Clear saved filter"
+                  contentStyle={styles.filterClearButton}
+                  testID="saved-filter-clear"
+                >
+                  <Ionicons
+                    name="close-circle"
+                    size={18}
+                    color={Theme.colors.textMuted}
+                    accessible={false}
+                  />
+                </AnimatedPressable>
+              ) : null}
+            </View>
           </View>
         ) : null}
         {renderBody()}
@@ -266,16 +294,28 @@ const styles = StyleSheet.create({
     alignSelf: "center",
     paddingTop: 12,
   },
-  filterInput: {
+  filterInputWrap: {
+    flexDirection: "row",
+    alignItems: "center",
     minHeight: 40,
-    paddingHorizontal: 14,
+    paddingLeft: 14,
+    paddingRight: 6,
     borderRadius: 999,
     borderWidth: StyleSheet.hairlineWidth,
     borderColor: Theme.colors.border,
     backgroundColor: Theme.colors.surface,
+  },
+  filterInput: {
+    flex: 1,
+    minHeight: 38,
     color: Theme.colors.text,
     fontFamily: Theme.fonts.body,
     fontSize: Theme.type.meta,
+  },
+  filterClearButton: {
+    padding: 6,
+    justifyContent: "center",
+    alignItems: "center",
   },
   sortGroup: {
     flexDirection: "row",
