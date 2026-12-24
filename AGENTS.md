@@ -84,6 +84,11 @@ npm run test:e2e:live -- tests/e2e/readme-screenshots.live.spec.ts
 - `TMDB_API_TOKEN` (`.env` locally, Cloudflare Worker secret in production)
   must be the TMDB v4 Read Access Token (JWT starting with `eyJ`), not the
   32-char v3 API key. Client code must never send TMDB creds or API keys.
+- Pull request branches are untrusted for repository secrets: `live-e2e-gate`
+  and `e2e-live` in `.github/workflows/ci.yml` never run on `pull_request` and
+  never expose `secrets.TMDB_API_TOKEN` to PR workflows. The live E2E suite
+  runs only on trusted `refs/heads/main` triggers (`push` to `main` and manual
+  `workflow_dispatch` on `main`); PRs run the stub suite with a dummy token.
 - 429s are a contract: responses include both `Retry-After` and
   `parameters.retry_after`, and they must match. Client retry logic should
   prefer the header and fall back to the body.

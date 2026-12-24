@@ -13,6 +13,11 @@ import {
   resolveLocalRateLimitConfig,
 } from "./tmdb-proxy-core.mjs";
 
+export const SERVER_HEADERS_TIMEOUT_MS = 10_000;
+export const SERVER_REQUEST_TIMEOUT_MS = 30_000;
+export const SERVER_KEEP_ALIVE_TIMEOUT_MS = 5_000;
+export const SERVER_MAX_HEADERS_COUNT = 64;
+
 export const createMoviesApiServer = ({
   env = process.env,
   fetchImpl = globalThis.fetch,
@@ -90,6 +95,11 @@ export const createMoviesApiServer = ({
     response.writeHead(result.statusCode, result.headers);
     response.end(result.body);
   });
+
+  server.requestTimeout = SERVER_REQUEST_TIMEOUT_MS;
+  server.headersTimeout = SERVER_HEADERS_TIMEOUT_MS;
+  server.keepAliveTimeout = SERVER_KEEP_ALIVE_TIMEOUT_MS;
+  server.maxHeadersCount = SERVER_MAX_HEADERS_COUNT;
 
   return { server, port, bindHost, rateLimitConfig };
 };

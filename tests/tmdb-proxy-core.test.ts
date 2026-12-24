@@ -553,4 +553,201 @@ describe("Node TMDB dev proxy baseline security headers", () => {
       }
     `);
   });
+
+  it("configures explicit HTTP server timeouts and maxHeadersCount on createMoviesApiServer", () => {
+    runNodeEsm(`
+      import assert from "node:assert/strict";
+      import {
+        SERVER_HEADERS_TIMEOUT_MS,
+        SERVER_KEEP_ALIVE_TIMEOUT_MS,
+        SERVER_MAX_HEADERS_COUNT,
+        SERVER_REQUEST_TIMEOUT_MS,
+        createMoviesApiServer,
+      } from "./server/movies-api.mjs";
+
+      const { server } = createMoviesApiServer({
+        env: { PORT: "0", TMDB_API_TOKEN: "test-token" },
+        log: { info() {}, error() {}, log() {} },
+      });
+
+      assert.equal(SERVER_HEADERS_TIMEOUT_MS, 10_000);
+      assert.equal(SERVER_REQUEST_TIMEOUT_MS, 30_000);
+      assert.equal(SERVER_KEEP_ALIVE_TIMEOUT_MS, 5_000);
+      assert.equal(SERVER_MAX_HEADERS_COUNT, 64);
+
+      assert.equal(server.headersTimeout, SERVER_HEADERS_TIMEOUT_MS);
+      assert.equal(server.requestTimeout, SERVER_REQUEST_TIMEOUT_MS);
+      assert.equal(server.keepAliveTimeout, SERVER_KEEP_ALIVE_TIMEOUT_MS);
+      assert.equal(server.maxHeadersCount, SERVER_MAX_HEADERS_COUNT);
+      assert.ok(server.keepAliveTimeout < server.headersTimeout);
+      assert.ok(server.headersTimeout < server.requestTimeout);
+    `);
+  });
+
+  it("bounds createRateLimiter buckets, evicts idle entries, and fails closed at capacity", () => {
+    runNodeEsm(`
+      import assert from "node:assert/strict";
+      import {
+        DEFAULT_RATE_LIMIT_MAX_ENTRIES,
+        createRateLimiter,
+      } from "./server/tmdb-proxy-core.mjs";
+
+      assert.equal(DEFAULT_RATE_LIMIT_MAX_ENTRIES, 10_000);
+
+      for (const badMaxEntries of [0, -1, 1.5, Number.NaN, "10"]) {
+        assert.throws(() =>
+          createRateLimiter({
+            refillRatePerSecond: 1,
+            burstCapacity: 2,
+            maxEntries: badMaxEntries,
+          }),
+        );
+      }
+
+      // 1. Token-bucket refill math and retryAfter contract stay unchanged
+      {
+        let currentTime = 1_000_000;
+        const limiter = createRateLimiter({
+          refillRatePerSecond: 0.5,
+          burstCapacity: 2,
+          now: () => currentTime,
+        });
+
+        assert.deepEqual(limiter.consume("a"), { allowed: true, retryAfter: 0 });
+        assert.deepEqual(limiter.consume("a"), { allowed: true, retryAfter: 0 });
+        assert.deepEqual(limiter.consume("a"), { allowed: false, retryAfter: 2 });
+
+        currentTime += 1_000; // refills 0.5 tokens
+        assert.deepEqual(limiter.consume("a"), { allowed: false, retryAfter: 1 });
+
+        currentTime += 1_000; // refills to 1.0 tokens
+        assert.deepEqual(limiter.consume("a"), { allowed: true, retryAfter: 0 });
+        assert.deepEqual(limiter.consume("a"), { allowed: false, retryAfter: 2 });
+
+        currentTime += 4_000; // full refill (2 tokens)
+        assert.deepEqual(limiter.consume("a"), { allowed: true, retryAfter: 0 });
+      }
+
+      // 2. Idle buckets fully refilled to burstCapacity are evicted in steady state
+      {
+        let currentTime = 1_000_000;
+        const limiter = createRateLimiter({
+          refillRatePerSecond: 1,
+          burstCapacity: 2,
+          now: () => currentTime,
+        });
+
+        limiter.consume("client-a");
+        limiter.consume("client-b");
+        limiter.consume("client-c");
+        assert.equal(limiter.size, 3);
+
+        currentTime += 2_000;
+        assert.deepEqual(limiter.consume("client-d"), { allowed: true, retryAfter: 0 });
+        assert.equal(limiter.size, 1);
+      }
+
+      // 3. Capacity sweep evicts an idle bucket sitting behind an older drained bucket
+      {
+        let currentTime = 1_000_000;
+        const limiter = createRateLimiter({
+          refillRatePerSecond: 1,
+          burstCapacity: 2,
+          maxEntries: 2,
+          now: () => currentTime,
+        });
+
+        // Drain "drained" completely (needs 2s to become idle)
+        assert.equal(limiter.consume("drained").allowed, true);
+        assert.equal(limiter.consume("drained").allowed, true);
+        // Spend only 1 token on "light" (needs 1s to become idle)
+        assert.equal(limiter.consume("light").allowed, true);
+        assert.equal(limiter.size, 2);
+
+        currentTime += 1_000; // "light" is idle (2/2), "drained" still has only 1/2
+        assert.deepEqual(limiter.consume("new-client"), { allowed: true, retryAfter: 0 });
+        assert.equal(limiter.size, 2);
+        // "drained" retained its 1 token deficit: 1 allowed, then rejected
+        assert.equal(limiter.consume("drained").allowed, true);
+        assert.deepEqual(limiter.consume("drained"), { allowed: false, retryAfter: 1 });
+      }
+
+      // 4. Overflow flood fails closed without growing map or evicting active clients
+      {
+        let currentTime = 1_000_000;
+        const limiter = createRateLimiter({
+          refillRatePerSecond: 1,
+          burstCapacity: 2,
+          maxEntries: 3,
+          now: () => currentTime,
+        });
+
+        assert.equal(limiter.consume("active").allowed, true);
+        assert.equal(limiter.consume("active").allowed, true);
+        assert.equal(limiter.consume("client-1").allowed, true);
+        assert.equal(limiter.consume("client-2").allowed, true);
+        assert.equal(limiter.size, 3);
+
+        for (let i = 1; i <= 12; i += 1) {
+          assert.deepEqual(limiter.consume(\`flood-\${i}\`), { allowed: false, retryAfter: 1 });
+          assert.equal(limiter.size, 3);
+        }
+
+        // Active client stays rate-limited and client-1 retains its exact remaining token
+        assert.deepEqual(limiter.consume("active"), { allowed: false, retryAfter: 1 });
+        assert.deepEqual(limiter.consume("client-1"), { allowed: true, retryAfter: 0 });
+        assert.deepEqual(limiter.consume("client-1"), { allowed: false, retryAfter: 1 });
+
+        // After idle refill, new clients are admitted again and size stays bounded
+        currentTime += 2_000;
+        assert.deepEqual(limiter.consume("after-refill"), { allowed: true, retryAfter: 0 });
+        assert.ok(limiter.size <= 3);
+      }
+    `);
+  });
+
+  it("restricts CI live e2e TMDB_API_TOKEN usage to trusted refs/heads/main runs", () => {
+    runNodeEsm(`
+      import assert from "node:assert/strict";
+      import { readFileSync } from "node:fs";
+
+      const workflow = readFileSync(".github/workflows/ci.yml", "utf8");
+      const onSection = workflow.slice(workflow.indexOf("\\non:"), workflow.indexOf("\\npermissions:"));
+      assert.match(onSection, /^  workflow_dispatch:/m);
+
+      const jobsSection = workflow.slice(workflow.indexOf("\\njobs:\\n") + "\\njobs:\\n".length);
+      const jobBlocks = new Map();
+      const jobMatches = [...jobsSection.matchAll(/^  ([a-z0-9-]+):\\n/gm)];
+
+      for (let i = 0; i < jobMatches.length; i += 1) {
+        const name = jobMatches[i][1];
+        const start = jobMatches[i].index;
+        const end = i + 1 < jobMatches.length ? jobMatches[i + 1].index : jobsSection.length;
+        jobBlocks.set(name, jobsSection.slice(start, end));
+      }
+
+      for (const trustedJob of ["live-e2e-gate", "e2e-live"]) {
+        const block = jobBlocks.get(trustedJob);
+        assert.ok(block, \`expected job \${trustedJob} to exist\`);
+        const ifMatch = block.match(/\\n    if: >-\\n((?:      .*\\n)+)/);
+        assert.ok(ifMatch, \`expected multiline if guard on \${trustedJob}\`);
+        const ifExpr = ifMatch[1];
+        assert.doesNotMatch(ifExpr, /pull_request/);
+        assert.match(ifExpr, /github\\.ref == 'refs\\/heads\\/main'/);
+        assert.match(ifExpr, /github\\.event_name == 'push'/);
+        assert.match(ifExpr, /github\\.event_name == 'workflow_dispatch'/);
+      }
+
+      for (const [jobName, block] of jobBlocks) {
+        if (jobName === "live-e2e-gate" || jobName === "e2e-live") {
+          continue;
+        }
+        assert.doesNotMatch(
+          block,
+          /secrets\\.TMDB_API_TOKEN/,
+          \`job \${jobName} must not reference secrets.TMDB_API_TOKEN\`,
+        );
+      }
+    `);
+  });
 });
