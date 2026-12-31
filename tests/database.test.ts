@@ -1,6 +1,7 @@
 import {
   addBookmark,
   addRecentSearch,
+  clearGenreFilters,
   clearRecentSearches,
   getBookmarks,
   getGenreFilterMode,
@@ -116,6 +117,16 @@ describe("Database API (MMKV-backed)", () => {
       await initDB();
       expect(await getGenreFilterMode()).toBe("EXCLUDING");
       expect(await getGenreFilters()).toEqual([]);
+    });
+
+    it("should clear all selected genre filters", async () => {
+      await toggleGenreFilter({ id: 28, name: "Action" });
+      await toggleGenreFilter({ id: 18, name: "Drama" });
+      expect(await getGenreFilters()).toEqual([28, 18]);
+
+      await clearGenreFilters();
+      expect(await getGenreFilters()).toEqual([]);
+      expect(await hasGenreFilter({ id: 28, name: "Action" })).toBe(false);
     });
   });
 

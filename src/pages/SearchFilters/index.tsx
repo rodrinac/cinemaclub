@@ -50,6 +50,7 @@ const SearchFilters = () => {
 
   const [genreList, setGenreList] = useState<TmdbGenreList | undefined>();
   const [filterMode, setFilterMode] = useState<database.GenreFilterMode>("INCLUDING");
+  const [selectedGenreIds, setSelectedGenreIds] = useState<number[]>([]);
 
   useEffect(() => {
     async function fetchGenres() {
@@ -63,11 +64,16 @@ const SearchFilters = () => {
 
   useEffect(() => {
     async function fetchGenreFilter() {
-      const mode = await database.getGenreFilterMode();
+      const [mode, filters] = await Promise.all([
+        database.getGenreFilterMode(),
+        database.getGenreFilters(),
+      ]);
 
       if (mode !== "UNDEFINED") {
         setFilterMode(mode);
       }
+
+      setSelectedGenreIds(filters);
     }
 
     fetchGenreFilter();
@@ -80,8 +86,27 @@ const SearchFilters = () => {
     setFilterMode(newFilter);
   };
 
+  const onToggleGenre = (genre: TmdbGenre) => {
+    (async () => {
+      await database.toggleGenreFilter(genre);
+    })();
+    setSelectedGenreIds((previous) =>
+      previous.includes(genre.id)
+        ? previous.filter((id) => id !== genre.id)
+        : [...previous, genre.id],
+    );
+  };
+
+  const onClearGenres = () => {
+    (async () => {
+      await database.clearGenreFilters();
+    })();
+    setSelectedGenreIds([]);
+  };
+
   const rows = useMemo(() => toRows(genreList?.genres ?? [], columns), [genreList, columns]);
   const activeMode = FILTER_MODES.find((mode) => mode.value === filterMode) ?? FILTER_MODES[0];
+  const selectedCount = selectedGenreIds.length;
 
   return (
     <View style={[styles.root, screenWebStyle]}>
@@ -117,7 +142,20 @@ const SearchFilters = () => {
                 );
               })}
             </View>
-            <Text style={styles.hint}>{activeMode.hint}</Text>
+            <View style={styles.hintRow}>
+              <Text style={styles.hint}>{activeMode.hint}</Text>
+              {selectedCount > 0 && (
+                <AnimatedPressable
+                  onPress={onClearGenres}
+                  accessibilityRole="button"
+                  accessibilityLabel={`Clear ${selectedCount} selected ${selectedCount === 1 ? "genre" : "genres"}`}
+                  contentStyle={styles.clearButton}
+                  testID="filters-clear-button"
+                >
+                  <Text style={styles.clearButtonText}>Clear ({selectedCount})</Text>
+                </AnimatedPressable>
+              )}
+            </View>
           </View>
         </PageHeader>
         <ScrollView
@@ -127,7 +165,13 @@ const SearchFilters = () => {
           {rows.map((row) => (
             <View key={row[0].id} style={styles.gridRow}>
               {row.map((genre) => (
-                <GenreCard key={genre.id} genre={genre} filterMode={filterMode} />
+                <GenreCard
+                  key={genre.id}
+                  genre={genre}
+                  filterMode={filterMode}
+                  selected={selectedGenreIds.includes(genre.id)}
+                  onToggle={onToggleGenre}
+                />
               ))}
               {Array.from({ length: columns - row.length }, (_, index) => (
                 <View key={`spacer-${index}`} style={styles.spacer} />
@@ -183,11 +227,28 @@ const styles = StyleSheet.create({
     color: Theme.colors.gold,
     fontFamily: Theme.fonts.semibold,
   },
+  hintRow: {
+    flexDirection: "row",
+    alignItems: "center",
+    justifyContent: "space-between",
+    gap: 12,
+  },
   hint: {
+    flex: 1,
     color: Theme.colors.textMuted,
     fontFamily: Theme.fonts.body,
     fontSize: Theme.type.caption,
     lineHeight: 18,
+  },
+  clearButton: {
+    minHeight: 32,
+    justifyContent: "center",
+    paddingHorizontal: 8,
+  },
+  clearButtonText: {
+    color: Theme.colors.accentLighter,
+    fontFamily: Theme.fonts.medium,
+    fontSize: Theme.type.caption,
   },
   main: {
     flex: 1,
