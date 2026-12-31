@@ -1,5 +1,5 @@
 import { Feather } from "@expo/vector-icons";
-import React, { useEffect, useMemo, useState } from "react";
+import React, { useMemo } from "react";
 import { StyleSheet, Text } from "react-native";
 
 import * as database from "@/api/database";
@@ -10,14 +10,14 @@ import Theme from "@/theme";
 type Props = {
   genre: TmdbGenre;
   filterMode: database.GenreFilterMode;
+  selected: boolean;
+  onToggle: (genre: TmdbGenre) => void;
 };
 
 const withoutTheseColor = Theme.colors.danger;
 const withTheseColor = Theme.colors.gold;
 
-const GenreCard: React.FC<Props> = ({ genre, filterMode }) => {
-  const [selected, setSelected] = useState(false);
-
+const GenreCard: React.FC<Props> = ({ genre, filterMode, selected, onToggle }) => {
   const color = useMemo(() => {
     switch (filterMode) {
       case "INCLUDING":
@@ -29,22 +29,9 @@ const GenreCard: React.FC<Props> = ({ genre, filterMode }) => {
     }
   }, [filterMode]);
 
-  useEffect(() => {
-    async function fetchGenreFilter() {
-      setSelected(await database.hasGenreFilter(genre));
-    }
-
-    fetchGenreFilter();
-  }, [genre]);
-
   // Shape, not just color, tells included and excluded genres apart.
   const iconName = !selected ? "circle" : filterMode === "EXCLUDING" ? "x-circle" : "check-circle";
   const actionLabel = filterMode === "EXCLUDING" ? "Exclude" : "Include";
-
-  const handlePress = () => {
-    (async () => await database.toggleGenreFilter(genre))();
-    setSelected(!selected);
-  };
 
   return (
     <AnimatedPressable
@@ -54,7 +41,7 @@ const GenreCard: React.FC<Props> = ({ genre, filterMode }) => {
         selected ? { backgroundColor: Theme.colors.surfaceAlt, borderColor: color } : null,
       ]}
       contentStyle={styles.content}
-      onPress={handlePress}
+      onPress={() => onToggle(genre)}
       accessibilityRole="checkbox"
       accessibilityLabel={`${actionLabel} ${genre.name}`}
       aria-checked={selected}

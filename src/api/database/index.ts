@@ -129,6 +129,10 @@ const toggleGenreFilter = async (genre: TmdbGenre) => {
   }
 };
 
+const clearGenreFilters = async () => {
+  getStorage().remove(GENRE_FILTERS_KEY);
+};
+
 const getGenreFilterMode = async (): Promise<GenreFilterMode> => {
   const mode = getStorage().getString(GENRE_FILTER_MODE_KEY);
   return (mode as GenreFilterMode) ?? "UNDEFINED";
@@ -202,6 +206,7 @@ const clearRecentSearches = async () => {
 export {
   addBookmark,
   addRecentSearch,
+  clearGenreFilters,
   clearRecentSearches,
   getBookmarks,
   getGenreFilterMode,
